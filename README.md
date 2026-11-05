@@ -63,6 +63,7 @@ cd 03_export_onnx/bmshj2018-factorized && python export_onnx.py 3 64   # ou : ba
 - [x] Benchmark 200 images sur la carte (implémentation C de référence, `05_benchmark_carte/`) : voir tableau ci-dessous
 - [x] Banc de test prêt à brancher le code Acetone / FPGA (`05_benchmark_carte/build_acetone.sh`, testé sur PC)
 - [x] Étude de quantification int8 sur PC (perte de 1,4 dB, débit inchangé, `01_compressai/quantif_int8.py`)
+- [x] Banc complet lancé en une commande sur la carte, avec visuel des images reconstruites par la carte (`05_benchmark_carte/visuel_carte.png`)
 - [ ] Import dans Aidge
 - [ ] Export C avec Acetone (encodeur bmshj2018-factorized généré, pas encore mesuré sur la carte)
 - [ ] Intégration dans LoCoD, test CPU sur la carte
@@ -86,4 +87,10 @@ La carte donne le même résultat que le PC (0 symbole différent, écart PSNR m
 ![Original, image reconstruite et carte des erreurs, 3 images](docs/visuel_images.png)
 
 Trois images du jeu de test (modèle `bmshj2018_factorized`, qualité 3), générées par `01_compressai/visuel_images.py`. Colonnes : original (12 288 octets), image après compression et décompression, carte des erreurs (multipliée par 5). Les images douces (nébuleuses) passent à environ 96:1 et 99:1 pour 31,6 dB. Le champ d'étoiles, plein de petits détails, coûte plus d'octets (328, soit 37,5:1) et la qualité tombe à 22,3 dB.
+
+### Images reconstruites par la carte
+
+![Original, image reconstruite par la carte et carte des erreurs, 4 images](docs/visuel_carte.png)
+
+Quatre images du lot de 200, choisies de la mieux à la moins bien reconstruite (`05_benchmark_carte/visuel_carte.py`), compressées et décompressées **sur la PYNQ-Z2** (CPU seul, code C de référence). La qualité dépend du contenu : 40,5 dB et 175:1 pour une image presque noire, 17,9 dB et 28,6:1 pour un champ d'étoiles très dense. Le temps de calcul, lui, est le même pour toutes (environ 0,9 s en compression et 0,9 s en décompression).
 

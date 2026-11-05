@@ -1,6 +1,6 @@
 /* balle.c : bmshj2018_factorized complet en C (float32, NEON) + codage entropique rANS.
    Compresse puis decompresse des images 64x64 RGB, mesure taille, PSNR et temps.
-   Usage : ./balle weights.bin images.bin N sortie.csv [check.bin]
+   Usage : ./balle weights.bin images.bin N sortie.csv [check.bin|-] [recon.bin]
 
    Branchement du code Acetone (voir README) :
      -DUSE_ACETONE_ENC : le reseau encodeur g_a est remplace par ga_forward() (export Acetone de ga.onnx)
@@ -310,7 +310,7 @@ static void decode_image(const uint8_t *buf, int32_t *sym) {
 }
 
 int main(int argc, char **argv) {
-    if (argc < 5) { fprintf(stderr, "usage: %s weights.bin images.bin N sortie.csv [check.bin]\n", argv[0]); return 1; }
+    if (argc < 5) { fprintf(stderr, "usage: %s weights.bin images.bin N sortie.csv [check.bin|-] [recon.bin]\n", argv[0]); return 1; }
     load_weights(argv[1]); alloc_buffers();
 #ifdef USE_ACETONE_ENC
     printf("encodeur : code Acetone (ga_forward)\n");
@@ -330,9 +330,13 @@ int main(int argc, char **argv) {
     fclose(fi);
     FILE *fo = fopen(argv[4], "w");
     fprintf(fo, "idx,bytes,psnr,enc_ms,dec_ms\n");
+    /* option : enregistre toutes les images reconstruites (uint8 RGB 64x64) pour les visualiser sur le PC */
+    FILE *fr = (argc > 6 && strcmp(argv[6], "-")) ? fopen(argv[6], "wb") : NULL;
+    uint8_t *rbuf = xmalloc((size_t)IMG * IMG * 3);
     uint8_t *stream = xmalloc(1 << 16);
     int32_t *sym = xmalloc((size_t)M * 16 * 4), *sym2 = xmalloc((size_t)M * 16 * 4);
     double s_bytes = 0, s_psnr = 0, s_enc = 0, s_dec = 0; int rt_err = 0;
+    double t_debut = now_ms();
     for (int i = 0; i < n; i++) {
         const uint8_t *img = imgs + (size_t)i * IMG * IMG * 3;
         double t0 = now_ms(); int nb = encode_image(img, stream, sym);
@@ -347,7 +351,20 @@ int main(int argc, char **argv) {
         double mse = se / (IMG * IMG * 3); if (mse < 1e-10) mse = 1e-10;
         double psnr = -10 * log10(mse);
         fprintf(fo, "%d,%d,%.4f,%.3f,%.3f\n", i, nb, psnr, t1 - t0, t2 - t1);
+        if (fr) {
+            for (int p = 0; p < IMG * IMG; p++) for (int c = 0; c < 3; c++) {
+                float v = xhat[(size_t)p * 8 + c]; v = v < 0 ? 0 : (v > 1 ? 1 : v);
+                rbuf[(size_t)p * 3 + c] = (uint8_t)(v * 255.0f + 0.5f);
+            }
+            fwrite(rbuf, 1, (size_t)IMG * IMG * 3, fr);
+        }
         s_bytes += nb; s_psnr += psnr; s_enc += t1 - t0; s_dec += t2 - t1;
+        if ((i + 1) % 5 == 0 || i + 1 == n) {            /* progression, affichee tout de suite meme dans un tube ssh */
+            double ecoule = (now_ms() - t_debut) / 1000.0;
+            printf("  image %d/%d | %.0f s ecoulees | reste environ %.0f s | derniere : %d octets, %.2f dB\n",
+                   i + 1, n, ecoule, ecoule / (i + 1) * (n - i - 1), nb, psnr);
+            fflush(stdout);
+        }
         if (i == 0 && argc > 5) {                       /* comparaison avec la reference PyTorch/numpy */
             FILE *fc = fopen(argv[5], "rb");
             if (fc) {
@@ -366,6 +383,7 @@ int main(int argc, char **argv) {
         }
     }
     fclose(fo);
+    if (fr) fclose(fr);
     printf("%d images | octets moy %.1f | %.3f bpp | taux %.1f:1 | PSNR moy %.2f dB | compression %.1f ms | decompression %.1f ms | aller-retour entropique : %s\n",
            n, s_bytes / n, s_bytes / n * 8 / (IMG * IMG), IMG * IMG * 24 / (s_bytes / n * 8), s_psnr / n, s_enc / n, s_dec / n,
            rt_err ? "ERREUR" : "OK");

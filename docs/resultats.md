@@ -227,3 +227,40 @@ Script : `01_compressai/visuel_images.py` (compression et décompression réelle
 
 Trois images seulement, tirées au hasard (graine fixe) : c'est une illustration, pas une mesure statistique. Les statistiques sont dans le tableau des 200 images plus haut.
 
+## Images reconstruites par la carte (4 images du lot de 200)
+
+![Original, image reconstruite par la carte et carte des erreurs, 4 images](visuel_carte.png)
+
+Banc lancé en une commande (`bash lancer_banc.sh 200`), le 5 novembre 2026. Les images reconstruites sont celles produites **par le programme C sur la PYNQ-Z2** (CPU seul, `bmshj2018_factorized` qualité 3). Les quatre images sont choisies par `05_benchmark_carte/visuel_carte.py` : la mieux reconstruite, la moins bien reconstruite et deux intermédiaires (classement par PSNR).
+
+| Image | Octets | Taux de compression | PSNR | Ce qu'on voit |
+|---|---|---|---|---|
+| 149 | 70 | 175,5:1 | 40,48 dB | presque noire, erreur quasi invisible |
+| 157 | 87 | 141,2:1 | 33,09 dB | étoiles faibles perdues, étoiles brillantes conservées |
+| 38 | 189 | 65,0:1 | 28,05 dB | formes conservées, halos adoucis, couleurs légèrement modifiées |
+| 22 | 429 | 28,6:1 | 17,85 dB | champ d'étoiles dense : texture remplacée, erreur sur toute l'image |
+
+Résultat du banc sur les 200 images, repris du tableau de comparaison :
+
+| | PC | Carte (C, CPU seul) |
+|---|---|---|
+| Octets moyens | 160,8 | 158,3 |
+| Taux de compression | 76,4:1 | 77,6:1 |
+| PSNR moyen | 30,47 dB | 30,47 dB |
+| Compression (ms / image) | 3,5 | 911,1 |
+| Décompression (ms / image) | 3,7 | 862,0 |
+
+Écart carte contre PC : taille 2,5 octets en moyenne (4 au maximum), PSNR 0,000 dB en moyenne (0,027 dB au maximum). La carte est environ 257 fois plus lente en compression et 235 fois en décompression.
+
+### Lecture
+
+- Plus une image contient de détails fins (étoiles, texture), plus elle coûte d'octets et plus la qualité baisse : de 70 octets à 40,5 dB jusqu'à 429 octets à 17,9 dB. La moyenne de 30,47 dB cache donc de grandes différences d'une image à l'autre.
+- Sur les images difficiles, le modèle ne retrouve pas les détails : il les remplace par une texture plausible mais différente (image 22), d'où le PSNR très bas alors que l'image reste reconnaissable.
+- Le temps de calcul est le même pour toutes les images (environ 0,9 s dans chaque sens), car le réseau fait toujours les mêmes opérations quelle que soit l'image. L'accélération visée par le FPGA est donc identique pour tout le jeu.
+
+### Limites
+
+- Quatre images sur 200, choisies pour montrer l'étendue des résultats : ce n'est pas un échantillon représentatif, les statistiques sont dans le tableau des 200 images.
+- Les images affichées sont arrondies à 8 bits (le PSNR du tableau est calculé sur la sortie flottante), l'écart est négligeable.
+- Les temps affichés sur le visuel sont ceux mesurés sur la carte pour chaque image : ils sont pratiquement identiques d'une image à l'autre (911 ms et 862 ms arrondis aux millisecondes).
+

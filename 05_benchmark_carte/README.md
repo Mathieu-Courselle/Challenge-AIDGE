@@ -12,9 +12,10 @@ Elle servira ensuite à valider le code C produit par Acetone (mêmes entrées, 
 |---|---|
 | `export_for_board.py` | PC : exporte poids, tables du codeur entropique, 200 images, résultats PyTorch (`ref.csv`) |
 | `balle_format.py` | Format du fichier de poids (numpy seul) |
-| `balle.c` | Carte : encodeur + rANS + décodeur, mesure taille / PSNR / temps |
+| `balle.c` | Carte : encodeur + rANS + décodeur, mesure taille / PSNR / temps, enregistre les images reconstruites (`recon.bin`) |
+| `visuel_carte.py` | PC : image avant / après compression à partir des images traitées par la carte (`recon.bin`, `board.csv`) : 4 images, de la mieux à la moins bien reconstruite |
 | `compare.py` | Tableau des trois métriques pour 2 résultats ou plus (PC, carte, Acetone, FPGA…) |
-| `lancer_banc.sh` | Tout en une commande : préparer, compiler, envoyer, lancer sur la carte, récupérer, comparer |
+| `lancer_banc.sh` | Tout en une commande : préparer, compiler, envoyer, lancer sur la carte, récupérer, comparer, générer `visuel_carte.png` |
 | `build_acetone.sh` | Compile `balle.c` pour la carte en y branchant le code C exporté par Acetone |
 | `test_balle_c.py` + `inc/arm_neon.h` | Test sur PC x86 du code C contre une référence numpy (modèle aléatoire) |
 
@@ -28,6 +29,8 @@ source ~/venv-cai/bin/activate
 bash lancer_banc.sh              # 200 images, version de référence
 bash lancer_banc.sh 200 acetone  # ajoute le code Acetone (dossiers acetone_ga/ et/ou acetone_gs/)
 ```
+
+À la fin, `visuel_carte.png` montre 4 images (de la mieux à la moins bien reconstruite) : original, image reconstruite **par la carte**, erreur, avec octets, PSNR et temps mesurés sur la carte.
 
 Le mot de passe de la carte est demandé 3 fois. Les résultats sont dans `comparaison.txt`, `resultats_banc.txt` et `board.csv`.
 Les commandes détaillées ci-dessous font la même chose étape par étape.
