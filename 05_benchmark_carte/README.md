@@ -123,3 +123,11 @@ python test_balle_c.py ./balle_stub
 - float32 uniquement, pas de quantification int8 ; compilé en `-O2` (le NEON y est plus rapide qu'en `-O3`).
 - Validé sur PC x86 (émulation NEON) contre une référence numpy avec des poids aléatoires ; la vérification avec les
   vrais poids PyTorch est la ligne `VERIF` ci-dessus.
+
+## Test du locod-cpu des camarades (image lue au lancement) : `lancer_locod.sh`
+
+Le nouveau `locod-cpu` lit une image PNG/PPM 64x64 et écrit les latents ; le bitstream associé est chargé par `fpgautil`.
+`lancer_locod.sh` (ou `bash lancer_banc.sh 3 locod`) fait : images PNG + latents de référence PyTorch, envoi, chargement du FPGA,
+encodage chronométré de chaque image sur la carte, récupération, comparaison (`compare_locod.py`). Résultats dans `locod_data/`.
+Attention : avec le design actuel (accélérateur conv0), une image dure environ 2 min : commencer par 3 images.
+Piège : les noms de fichiers contenant des espaces cassent `fpgautil` (« fpga 2.bin » -> « fpga » et « 2.bin ») : le script les renomme.

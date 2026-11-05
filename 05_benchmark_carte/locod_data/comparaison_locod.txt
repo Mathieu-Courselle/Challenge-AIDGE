@@ -1,0 +1,8 @@
+| Image | Temps carte (s) | Ecart max | Latents arrondis differents |
+|---|---|---|---|
+| 0 | 133.9 | 0.000 | 0 / 3072 (0.00 %) |
+| 1 | 133.9 | 0.000 | 0 / 3072 (0.00 %) |
+| 2 | 133.9 | 0.000 | 0 / 3072 (0.00 %) |
+
+Temps moyen : 133.9 s par image (reference CPU de la carte : 0,9 a 1,2 s)
+Ecart moyen |lat - ref| : 0.0000

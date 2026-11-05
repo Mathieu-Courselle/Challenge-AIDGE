@@ -5,6 +5,7 @@
 #   source ~/venv-cai/bin/activate
 #   bash lancer_banc.sh              200 images, version de reference
 #   bash lancer_banc.sh 50           50 images
+#   bash lancer_banc.sh 3 locod      teste le locod-cpu + bitstream des camarades (appelle lancer_locod.sh)
 #   bash lancer_banc.sh 200 acetone  ajoute la version avec le code Acetone (dossiers acetone_ga/ et/ou acetone_gs/)
 #
 # Reglages (variables d'environnement) :
@@ -19,6 +20,7 @@ MODE=${2:-}
 BOARD_IP=${BOARD_IP:-192.168.0.10}
 WIN_STAGE=${WIN_STAGE:-/mnt/c/Users/hugop/balle_carte}
 cd "$(dirname "$0")"
+[ "$MODE" = "locod" ] && exec bash lancer_locod.sh "$N"   # test du locod-cpu / bitstream des camarades (voir lancer_locod.sh)
 
 etape() { echo ""; echo "=== $1"; }
 

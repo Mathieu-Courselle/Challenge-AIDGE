@@ -324,3 +324,23 @@ Résultat du banc sur les 200 images, repris du tableau de comparaison :
 - Les images affichées sont arrondies à 8 bits (le PSNR du tableau est calculé sur la sortie flottante), l'écart est négligeable.
 - Les temps affichés sur le visuel sont ceux mesurés sur la carte pour chaque image : ils sont pratiquement identiques d'une image à l'autre (911 ms et 862 ms arrondis aux millisecondes).
 
+
+## Second test FPGA : accélérateur conv0 et nouveau `locod-cpu` (5 novembre 2026)
+
+Programme et bitstream des camarades (`locod-cpu 2`, `fpga 2.bin` ; l'accélérateur `ga_conv0_tile` traite conv0 seule, en 1024 appels par image). Mesure sur 3 images 64x64 de notre jeu de test, comparées à la sortie flottante de `g_a` calculée par PyTorch.
+
+| Image | Temps carte (s) | Écart max | Latents arrondis différents |
+|---|---|---|---|
+| 0 | 133,9 | 0,000 | 0 / 3072 |
+| 1 | 133,9 | 0,000 | 0 / 3072 |
+| 2 | 133,9 | 0,000 | 0 / 3072 |
+
+| Configuration (encodeur seul, 1 image) | Temps |
+|---|---|
+| `balle` CPU float, NEON | 911 ms |
+| `locod-cpu` tout CPU | 1209 ms |
+| Premier design : conv2/4/6 sur FPGA | 911 ms (×1,33) |
+| Export Acetone brut (C naïf, CPU) | 4346 ms |
+| **Second design : conv0 sur FPGA** | **133 900 ms (≈ ×110 plus lent)** |
+
+Lecture : le calcul sur FPGA est exact, mais le coût fixe par appel (≈ 131 ms pour 1024 appels, constant à 10 ms près, forte part de temps système) annule tout gain ; conv0 ne pèse d'ailleurs que 9,8 MMAC sur ≈ 150 pour l'encodeur. Pistes : réduire le nombre d'appels, pipeliner la tuile, comprendre l'attente côté CPU, ou revenir à conv2/4/6 (≈ 140 MMAC). La précision de la comparaison de justesse : la référence est la sortie flottante brute de `g_a` (sans médiane ni arrondi), contrairement à `check.bin`.

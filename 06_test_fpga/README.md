@@ -64,3 +64,18 @@ ssh.exe root@192.168.0.10 "chmod +x /home/root/locod-cpu && fpgautil -b /home/ro
 
 Résultat (`sortie_locod_fpga_factorized.txt`) : encodeur en 1209,4 ms tout CPU, 911,5 ms avec les convolutions conv2/4/6 sur FPGA, résultat identique bit à bit. Analyse dans `docs/resultats.md`. Les deux fichiers (4 Mo et 1,8 Mo) ne sont pas dans ce dépôt.
 
+
+## Second test : nouveau `locod-cpu` (image lue au lancement) + accélérateur conv0 (5 novembre 2026, midi)
+
+Les camarades ont livré un `.bit` (`locod_pynqz2.bit`, Vivado 2026.1, accélérateur `ga_conv0_tile` pour conv0 seulement), puis `fpga 2.bin` et `locod-cpu 2`.
+Le `.bit` se convertit avec `bit2bin.py`. **Piège** : un nom de fichier avec espace casse `fpgautil` (« fpga 2.bin » lu comme deux fichiers) et `fpgautil` renvoie quand même un code de succès : toujours lire le message « loaded through FPGA manager successfully ».
+
+Le nouveau `locod-cpu` lit une image PNG/PPM/float32 64x64 (`./locod2 image.png [latents.bin]`) et écrit les 192x4x4 latents. Test automatisé : `bash lancer_banc.sh 3 locod` (voir `05_benchmark_carte/lancer_locod.sh`).
+
+| | Résultat |
+|---|---|
+| Chargement du bitstream | 70 ms, réussi |
+| Temps par image (3 images) | 133,91 à 133,92 s |
+| Écart avec PyTorch (sortie flottante de g_a) | 0,000 ; 0 / 3072 latents différents, sur les 3 images |
+
+Le calcul est exact, mais l'encodeur est environ 110 fois plus lent que le CPU seul (1209 ms) : environ 131 ms par appel de l'accélérateur pour 1024 appels par image (4,17 ms en simulation d'après les camarades), temps constant à 10 ms près, avec 34 s de temps système. À élucider avec les camarades (attente par scrutation ? pause fixe ? copies via `/dev/mem` ?). Résultats bruts dans `05_benchmark_carte/locod_data/`.
