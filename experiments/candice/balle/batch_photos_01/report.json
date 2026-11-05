@@ -1,0 +1,66 @@
+[
+  {
+    "image": "0300724_000.png",
+    "png_bytes": 4855,
+    "payload_bytes": 84,
+    "png_payload_ratio": 57.79761904761905,
+    "bpp": 0.1640625,
+    "psnr_db": 37.81489425231512
+  },
+  {
+    "image": "GSFC_20171208_Archive_e000362_010.png",
+    "png_bytes": 8467,
+    "payload_bytes": 76,
+    "png_payload_ratio": 111.40789473684211,
+    "bpp": 0.1484375,
+    "psnr_db": 36.235673197222084
+  },
+  {
+    "image": "GSFC_20171208_Archive_e000914_020.png",
+    "png_bytes": 6558,
+    "payload_bytes": 112,
+    "png_payload_ratio": 58.55357142857143,
+    "bpp": 0.21875,
+    "psnr_db": 33.561699325588236
+  },
+  {
+    "image": "GSFC_20171208_Archive_e001901_006.png",
+    "png_bytes": 6939,
+    "payload_bytes": 144,
+    "png_payload_ratio": 48.1875,
+    "bpp": 0.28125,
+    "psnr_db": 31.83200611415417
+  },
+  {
+    "image": "PIA04633_017.png",
+    "png_bytes": 4341,
+    "payload_bytes": 88,
+    "png_payload_ratio": 49.32954545454545,
+    "bpp": 0.171875,
+    "psnr_db": 36.606755134897924
+  },
+  {
+    "image": "PIA12868_003.png",
+    "png_bytes": 7812,
+    "payload_bytes": 136,
+    "png_payload_ratio": 57.44117647058823,
+    "bpp": 0.265625,
+    "psnr_db": 28.924894800748582
+  },
+  {
+    "image": "PIA15801_013.png",
+    "png_bytes": 7331,
+    "payload_bytes": 208,
+    "png_payload_ratio": 35.24519230769231,
+    "bpp": 0.40625,
+    "psnr_db": 28.842023126531757
+  },
+  {
+    "image": "PIA22564_023.png",
+    "png_bytes": 6384,
+    "payload_bytes": 96,
+    "png_payload_ratio": 66.5,
+    "bpp": 0.1875,
+    "psnr_db": 32.89620159299699
+  }
+]

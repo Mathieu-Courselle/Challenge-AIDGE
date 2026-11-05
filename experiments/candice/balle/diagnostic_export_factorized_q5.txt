@@ -1,0 +1,45 @@
+ONNX valid: Counter({'Conv': 7, 'Mul': 3, 'Sqrt': 3, 'Div': 3})
+ONNX Runtime: (1, 3, 64, 64) -> (1, 192, 4, 4)
+aidge-core 0.10.0.post3
+aidge-backend-cpu 0.10.0.post3
+aidge-onnx 0.10.0.post3
+aidge-export-acetone 0.4.0a0
+Aidge nodes: Counter({'Producer': 14, 'PaddedConv2D': 4, 'Div': 3, 'Sqrt': 3, 'Conv2D': 3, 'Mul': 3})
+Supported operators: 30 (6 types)
+- Conv2D: 3
+- Div: 3
+- Mul: 3
+- PaddedConv2D: 4
+- Producer: 14
+- Sqrt: 3
+Unsupported operators: 0 (0 types)
+Supported types coverage: 100.0% (6/6)
+Aidge CPU vs ONNX Runtime: PASS
+gen : ./export_factorized_q5_ga_01/data/data_0_Conv_input_0.h
+C generated; compiling...
+make: Entering directory './export_factorized_q5_ga_01'
+gcc  -g -O0 -Wall -Wextra -MMD -fopenmp -I. -I./include -I./dnn -I./dnn/include -I./dnn/layers -I./dnn/parameters -c main.c -o build/./main.o
+gcc  -g -O0 -Wall -Wextra -MMD -fopenmp -I. -I./include -I./dnn -I./dnn/include -I./dnn/layers -I./dnn/parameters -c dnn/src/forward.c -o build/./dnn/src/forward.o
+dnn/src/forward.c: In function ‘model_forward’:
+dnn/src/forward.c:146:44: warning: comparison of unsigned expression in ‘< 0’ is always false [-Wtype-limits]
+  146 |                                     if (ii < 0 || jj < 0) {
+      |                                            ^
+dnn/src/forward.c:146:54: warning: comparison of unsigned expression in ‘< 0’ is always false [-Wtype-limits]
+  146 |                                     if (ii < 0 || jj < 0) {
+      |                                                      ^
+dnn/src/forward.c:336:44: warning: comparison of unsigned expression in ‘< 0’ is always false [-Wtype-limits]
+  336 |                                     if (ii < 0 || jj < 0) {
+      |                                            ^
+dnn/src/forward.c:336:54: warning: comparison of unsigned expression in ‘< 0’ is always false [-Wtype-limits]
+  336 |                                     if (ii < 0 || jj < 0) {
+      |                                                      ^
+dnn/src/forward.c:526:44: warning: comparison of unsigned expression in ‘< 0’ is always false [-Wtype-limits]
+  526 |                                     if (ii < 0 || jj < 0) {
+      |                                            ^
+dnn/src/forward.c:526:54: warning: comparison of unsigned expression in ‘< 0’ is always false [-Wtype-limits]
+  526 |                                     if (ii < 0 || jj < 0) {
+      |                                                      ^
+gcc  -g -O0 -Wall -Wextra -MMD -fopenmp -I. -I./include -I./dnn -I./dnn/include -I./dnn/layers -I./dnn/parameters -c src/libdnn.c -o build/./src/libdnn.o
+gcc  build/./main.o  build/./dnn/src/forward.o  build/./src/libdnn.o  -fopenmp -lm -o bin/run_export
+make: Leaving directory './export_factorized_q5_ga_01'
+C vs ONNX Runtime: PASS; max absolute error = 4.1961669921875e-05

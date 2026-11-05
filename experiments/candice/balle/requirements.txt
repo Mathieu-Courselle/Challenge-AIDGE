@@ -1,0 +1,10 @@
+# Dépendances directes de la référence CPU, exports et comparaisons.
+# Installer torch et torchvision CPU comme indiqué dans REPRODUCTION.md.
+numpy==1.26.4
+ml-dtypes==0.5.4
+torch==2.14.1+cpu
+torchvision==0.29.1+cpu
+compressai==1.2.8
+onnx==1.23.2
+onnxruntime==1.23.2
+pillow==12.3.0

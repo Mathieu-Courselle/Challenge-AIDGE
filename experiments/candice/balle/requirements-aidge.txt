@@ -1,0 +1,7 @@
+# Selon disponibilité des distributions pour la plateforme ; voir REPRODUCTION.md.
+aidge_core==0.10.1
+aidge_backend_cpu==0.10.1
+aidge_onnx==0.10.1
+aidge_export_cpp==0.10.1
+# Uniquement pour isoler_conv.py, quantifier_conv.py et verifier_quantification.py :
+aidge_quantization==0.10.1

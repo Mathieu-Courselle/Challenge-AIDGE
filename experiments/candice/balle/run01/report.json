@@ -1,0 +1,106 @@
+{
+  "model": "bmshj2018_factorized",
+  "quality": 3,
+  "metric": "mse",
+  "synthetic": true,
+  "input_shape": [
+    1,
+    3,
+    64,
+    64
+  ],
+  "padded_shape": [
+    1,
+    3,
+    64,
+    64
+  ],
+  "latent_shape": [
+    1,
+    192,
+    4,
+    4
+  ],
+  "entropy_shape": [
+    4,
+    4
+  ],
+  "threads": 1,
+  "payload_bytes": 312,
+  "payload_bpp": 0.609375,
+  "rgb8_to_payload_ratio": 39.38461538461539,
+  "estimated_bpp": 0.6002819538116455,
+  "mse": 0.07849758863449097,
+  "psnr_db": 11.051436841314272,
+  "compress": {
+    "median_ms": 4.85691,
+    "p95_ms": 4.8934881,
+    "runs": 10
+  },
+  "decompress": {
+    "median_ms": 6.6624655,
+    "p95_ms": 6.8088178,
+    "runs": 10
+  },
+  "stages": {
+    "ga": {
+      "pytorch": {
+        "median_ms": 3.961637,
+        "p95_ms": 4.0483113,
+        "runs": 10
+      },
+      "operators": {
+        "Conv": 7,
+        "Mul": 3,
+        "Sqrt": 3,
+        "Div": 3
+      },
+      "sha256": "03a116994db1878cc01c75541b8962930b753c40ad67962f2c3b390cc5342a01",
+      "onnx_max_abs": 3.147125244140625e-05,
+      "aidge_operators": {
+        "Producer": 14,
+        "PaddedConv2D": 4,
+        "Mul": 3,
+        "Conv2D": 3,
+        "Sqrt": 3,
+        "Div": 3
+      },
+      "aidge_max_abs": 1.1920928955078125e-05,
+      "aidge": {
+        "median_ms": 60.808772,
+        "p95_ms": 61.07699455,
+        "runs": 10
+      },
+      "status": "PASS"
+    },
+    "gs": {
+      "pytorch": {
+        "median_ms": 5.3301315,
+        "p95_ms": 5.5409334,
+        "runs": 10
+      },
+      "operators": {
+        "ConvTranspose": 4,
+        "Mul": 6,
+        "Conv": 3,
+        "Sqrt": 3
+      },
+      "sha256": "456df8d7af46ae9b0848ec58c7df05abf8991def4477635bc939c690b965baaf",
+      "onnx_max_abs": 4.76837158203125e-07,
+      "aidge_operators": {
+        "Producer": 14,
+        "PaddedConvTranspose2D": 4,
+        "Mul": 6,
+        "Conv2D": 3,
+        "Sqrt": 3
+      },
+      "aidge_max_abs": 1.8477439880371094e-06,
+      "aidge": {
+        "median_ms": 114.965878,
+        "p95_ms": 115.3716505,
+        "runs": 10
+      },
+      "status": "PASS"
+    }
+  }
+}

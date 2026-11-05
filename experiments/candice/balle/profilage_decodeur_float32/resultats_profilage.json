@@ -1,0 +1,120 @@
+{
+    "modele": "run01/gs.onnx",
+    "forme_entree": [
+        1,
+        192,
+        4,
+        4
+    ],
+    "warmup": 10,
+    "mesures": 100,
+    "latence_moyenne_ms": 3.841086528263986,
+    "latence_mediane_ms": 3.7898202426731586,
+    "latence_min_ms": 3.7002451717853546,
+    "latence_max_ms": 4.36506699770689,
+    "latence_ecart_type_ms": 0.13944934765142733,
+    "operations": {
+        "ConvTranspose": {
+            "temps_total_ms": 357.11400000000015,
+            "part_pourcent": 85.65035112629036,
+            "nombre_executions": 440
+        },
+        "Mul": {
+            "temps_total_ms": 7.015999999999972,
+            "part_pourcent": 1.6827199815802532,
+            "nombre_executions": 660
+        },
+        "Conv": {
+            "temps_total_ms": 46.81899999999999,
+            "part_pourcent": 11.22908592041137,
+            "nombre_executions": 330
+        },
+        "Sqrt": {
+            "temps_total_ms": 5.995000000000005,
+            "part_pourcent": 1.4378429717180257,
+            "nombre_executions": 330
+        }
+    },
+    "noeuds": {
+        "/0/ConvTranspose_kernel_time": {
+            "temps_total_ms": 32.442000000000014,
+            "temps_moyen_us": 294.92727272727285,
+            "nombre_executions": 110
+        },
+        "/1/Mul_kernel_time": {
+            "temps_total_ms": 0.3810000000000003,
+            "temps_moyen_us": 3.463636363636366,
+            "nombre_executions": 110
+        },
+        "/1/Conv_kernel_time": {
+            "temps_total_ms": 2.637999999999999,
+            "temps_moyen_us": 23.981818181818173,
+            "nombre_executions": 110
+        },
+        "/1/Sqrt_kernel_time": {
+            "temps_total_ms": 0.35400000000000026,
+            "temps_moyen_us": 3.218181818181821,
+            "nombre_executions": 110
+        },
+        "/1/Mul_1_kernel_time": {
+            "temps_total_ms": 0.2420000000000002,
+            "temps_moyen_us": 2.200000000000002,
+            "nombre_executions": 110
+        },
+        "/2/ConvTranspose_kernel_time": {
+            "temps_total_ms": 67.29700000000001,
+            "temps_moyen_us": 611.7909090909092,
+            "nombre_executions": 110
+        },
+        "/3/Mul_kernel_time": {
+            "temps_total_ms": 0.7960000000000006,
+            "temps_moyen_us": 7.236363636363642,
+            "nombre_executions": 110
+        },
+        "/3/Conv_kernel_time": {
+            "temps_total_ms": 9.064000000000004,
+            "temps_moyen_us": 82.40000000000003,
+            "nombre_executions": 110
+        },
+        "/3/Sqrt_kernel_time": {
+            "temps_total_ms": 1.166,
+            "temps_moyen_us": 10.6,
+            "nombre_executions": 110
+        },
+        "/3/Mul_1_kernel_time": {
+            "temps_total_ms": 0.6780000000000005,
+            "temps_moyen_us": 6.163636363636368,
+            "nombre_executions": 110
+        },
+        "/4/ConvTranspose_kernel_time": {
+            "temps_total_ms": 233.4280000000002,
+            "temps_moyen_us": 2122.072727272729,
+            "nombre_executions": 110
+        },
+        "/5/Mul_kernel_time": {
+            "temps_total_ms": 2.6029999999999966,
+            "temps_moyen_us": 23.663636363636336,
+            "nombre_executions": 110
+        },
+        "/5/Conv_kernel_time": {
+            "temps_total_ms": 35.11700000000002,
+            "temps_moyen_us": 319.2454545454547,
+            "nombre_executions": 110
+        },
+        "/5/Sqrt_kernel_time": {
+            "temps_total_ms": 4.4750000000000005,
+            "temps_moyen_us": 40.68181818181819,
+            "nombre_executions": 110
+        },
+        "/5/Mul_1_kernel_time": {
+            "temps_total_ms": 2.3159999999999976,
+            "temps_moyen_us": 21.054545454545433,
+            "nombre_executions": 110
+        },
+        "/6/ConvTranspose_kernel_time": {
+            "temps_total_ms": 23.946999999999992,
+            "temps_moyen_us": 217.69999999999993,
+            "nombre_executions": 110
+        }
+    }
+}

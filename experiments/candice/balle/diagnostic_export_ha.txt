@@ -1,0 +1,23 @@
+ONNX valid: Counter({'Conv': 3, 'Relu': 2})
+ONNX Runtime: (1, 192, 4, 4) -> (1, 128, 1, 1)
+aidge-core 0.10.0.post3
+aidge-backend-cpu 0.10.0.post3
+aidge-onnx 0.10.0.post3
+aidge-export-acetone 0.4.0a0
+Aidge nodes: Counter({'Producer': 6, 'PaddedConv2D': 3, 'ReLU': 2})
+Supported operators: 11 (3 types)
+- PaddedConv2D: 3
+- Producer: 6
+- ReLU: 2
+Unsupported operators: 0 (0 types)
+Supported types coverage: 100.0% (3/3)
+Aidge CPU vs ONNX Runtime: PASS
+gen : ./export_hyperprior_ha_01/data/data_0_Conv_input_0.h
+C generated; compiling...
+make: Entering directory './export_hyperprior_ha_01'
+gcc  -g -O0 -Wall -Wextra -MMD -fopenmp -I. -I./include -I./dnn -I./dnn/include -I./dnn/layers -I./dnn/parameters -c main.c -o build/./main.o
+gcc  -g -O0 -Wall -Wextra -MMD -fopenmp -I. -I./include -I./dnn -I./dnn/include -I./dnn/layers -I./dnn/parameters -c dnn/src/forward.c -o build/./dnn/src/forward.o
+gcc  -g -O0 -Wall -Wextra -MMD -fopenmp -I. -I./include -I./dnn -I./dnn/include -I./dnn/layers -I./dnn/parameters -c src/libdnn.c -o build/./src/libdnn.o
+gcc  build/./main.o  build/./dnn/src/forward.o  build/./src/libdnn.o  -fopenmp -lm -o bin/run_export
+make: Leaving directory './export_hyperprior_ha_01'
+C vs ONNX Runtime: PASS; max absolute error = 5.841255187988281e-06
