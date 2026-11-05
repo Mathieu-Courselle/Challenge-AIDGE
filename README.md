@@ -3,6 +3,14 @@
 Compression d'images par réseau de neurones (modèle de J. Ballé) sur carte **PYNQ-Z2**, avec la chaîne
 **Aidge → Acetone → LoCoD** (Viveris / CNES). Mesures demandées : vitesse de compression, taux de compression, taux de perte.
 
+## L'équipe
+
+Nous sommes une équipe de quatre : **Hugo Peltier**, **Candice Glucina**, **Mathieu Courselle** et **Lucas Minaberry**.
+Nous portons ensemble la chaîne de compression d'images d'Aidge jusqu'à la carte PYNQ-Z2 : le modèle et sa référence sur PC,
+l'export et le passage dans Aidge / Acetone / LoCoD, le matériel FPGA, et les mesures sur la carte (vitesse, taux de compression, perte).
+
+![L'équipe DEEPGREEN avec la carte PYNQ-Z2](docs/equipe.jpg)
+
 ## Chaîne
 
 ```
