@@ -23,3 +23,6 @@ board_data/
 05_benchmark_carte/comparaison.txt
 01_compressai/visuel_images.png
 05_benchmark_carte/visuel_carte.png
+08_affinage/finetuned_q3.pth
+08_affinage/*.bin
+08_affinage/*.png

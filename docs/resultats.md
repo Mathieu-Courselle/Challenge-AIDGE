@@ -344,3 +344,46 @@ Programme et bitstream des camarades (`locod-cpu 2`, `fpga 2.bin` ; l'accéléra
 | **Second design : conv0 sur FPGA** | **133 900 ms (≈ ×110 plus lent)** |
 
 Lecture : le calcul sur FPGA est exact, mais le coût fixe par appel (≈ 131 ms pour 1024 appels, constant à 10 ms près, forte part de temps système) annule tout gain ; conv0 ne pèse d'ailleurs que 9,8 MMAC sur ≈ 150 pour l'encodeur. Pistes : réduire le nombre d'appels, pipeliner la tuile, comprendre l'attente côté CPU, ou revenir à conv2/4/6 (≈ 140 MMAC). La précision de la comparaison de justesse : la référence est la sortie flottante brute de `g_a` (sans médiane ni arrondi), contrairement à `check.bin`.
+
+## Idée d'optimisation : affinage du modèle sur notre dataset (résultats préliminaires)
+
+Idée : le modèle CompressAI a été entraîné sur d'autres images ; comme notre dataset est l'environnement de travail unique, on peut affiner ses poids dessus sans toucher à l'architecture. Script : `08_affinage/affiner.py`.
+
+### Méthode
+
+- Dataset : 10 880 images 64x64, découpées par image (graine fixe) : 9 792 pour l'entraînement, **1 088 réservées** (jamais vues pendant l'entraînement) pour une mesure honnête.
+- Modèle de départ : `bmshj2018_factorized`, qualité 3, pré-entraîné. Architecture inchangée (seuls les poids et les paramètres du modèle d'entropie changent).
+- Perte : λ · 255² · MSE + débit, λ = 0,0067 (valeur de CompressAI pour la qualité 3). Adam, pas d'apprentissage 1e-5 avec décroissance en cosinus, 20 époques, morceaux de 64x64, lots de 32. Les poids retenus sont ceux de la meilleure perte sur le jeu réservé.
+- Matériel : GPU RTX 3060 portable (6 Go), environ 22 s par époque, soit environ 7 minutes en tout.
+- Mesure : images entières (bords répliqués jusqu'à un multiple de 64), débit estimé par la somme des -log2 des vraisemblances, PSNR sur l'image reconstruite.
+
+### Résultats
+
+| Modèle | Jeu | PSNR (dB) | Débit (bpp) |
+|---|---|---|---|
+| origine | entraînement (200 images) | 30,86 | 0,286 |
+| affiné | entraînement (200 images) | 31,01 | 0,278 |
+| origine | réservé (1 088 images) | 30,44 | 0,299 |
+| affiné | réservé (1 088 images) | 30,58 | 0,291 |
+
+Gain sur le jeu réservé : **+0,14 dB et -2,7 % de débit** (sur l'entraînement : +0,15 dB, -2,8 %).
+
+### Lecture
+
+- Les gains sur le jeu réservé et sur l'entraînement sont presque identiques : **pas de mémorisation**, l'adaptation est solide.
+- Le gain est faible : le modèle de départ est déjà bien adapté à des images de cette taille. La perte réservée passe de 0,6836 (époque 1) à 0,6726 (époque 20) et se stabilise vers l'époque 15 ; cela dit, un pas d'apprentissage plus grand ou plus d'époques pourraient aller un peu plus loin (non testé).
+- À comparer à la perte due à l'int8 : -1,40 dB (étude de quantification ci-dessus), soit dix fois plus que le gain de l'affinage. **Un entraînement conscient de la quantification (QAT, int8) est la piste la plus rentable pour le FPGA** : il pourrait récupérer une partie de ces 1,4 dB.
+- Coût en aval : de nouveaux poids imposent de refaire l'export (Aidge / Acetone), de régénérer `locod-cpu` et le bitstream (les poids y sont intégrés). Pour un gain de 0,14 dB, cela ne vaut la peine que si on le fait en même temps qu'une autre modification des poids (par exemple le QAT).
+
+### Limites
+
+- Un seul niveau de qualité (3), un seul pas d'apprentissage, une seule graine de découpage.
+- Débit estimé (somme des -log2 des vraisemblances), pas le débit réel du codeur rANS (écart de quelques octets par image).
+- Le jeu réservé fait partie du même dataset : le gain pour des images d'une autre origine n'est pas mesuré.
+- Les poids affinés (`08_affinage/finetuned_q3.pth`, environ 12 Mo) ne sont pas dans le dépôt.
+
+### Pistes
+
+- Tester un pas d'apprentissage plus grand (1e-4) et plus d'époques.
+- Entraînement conscient de la quantification int8 (QAT), puis mesure sur FPGA.
+- Mêmes mesures pour les autres niveaux de qualité, si le choix de qualité change.
