@@ -1,0 +1,8 @@
+execution 1/5 : 158.5 ms
+execution 2/5 : 156.9 ms
+execution 3/5 : 167.0 ms
+execution 4/5 : 178.8 ms
+execution 5/5 : 169.1 ms
+sortie : -0.579059 0.459878 -1.115766 2.025454 ... (3072 valeurs)
+verification contre la reference : ecart max 1.287e-05 | latents arrondis differents 0 / 3072 | OK
+temps de l'encodeur g_a : moyenne 166.1 ms, meilleur 156.9 ms (5 executions)
