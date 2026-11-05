@@ -1,0 +1,6 @@
+Time taken to load BIN is 67.000000 Milli Seconds
+BIN FILE loaded through FPGA manager successfully
+tout CPU       : GDN+conv0   505.4 ms | conv2/4/6   704.0 ms | ecart max 0.00e+00 | latents differents 0 / 3072
+conv sur FPGA  : GDN+conv0   497.8 ms | conv2/4/6   413.7 ms | ecart max 0.00e+00 | latents differents 0 / 3072
+Resultat FPGA identique bit a bit au CPU : OUI
+Verification : OK

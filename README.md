@@ -67,7 +67,8 @@ cd 03_export_onnx/bmshj2018-factorized && python export_onnx.py 3 64   # ou : ba
 - [ ] Import dans Aidge
 - [ ] Export C avec Acetone (encodeur bmshj2018-factorized généré, pas encore mesuré sur la carte)
 - [ ] Intégration dans LoCoD, test CPU sur la carte
-- [ ] FPGA (Vivado 2022.2 + Panda-Bambu)
+- [x] Premier test du FPGA sur l'encodeur factorized (bitstream et programme des camarades) : convolutions conv2/4/6 en int8 sur FPGA, résultat identique au CPU, x1,70 sur ces couches, x1,33 sur l'encodeur
+- [ ] FPGA (Vivado 2022.2 + Panda-Bambu) : chaîne complète (décodeur, qualité et taux sur 200 images)
 - [ ] Comparaison CPU / CPU + FPGA
 
 ## Résultats actuels (200 images 64x64, bmshj2018_factorized q3)

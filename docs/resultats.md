@@ -106,6 +106,35 @@ Détails et procédure : `06_test_fpga/README.md`.
 - Vérification FPGA contre CPU : OK.
 - Ce n'est pas notre modèle : c'est un exemple de test fourni par un camarade.
 
+## Premier test du FPGA sur le modèle factorized (encodeur)
+
+Test du 5 novembre 2026 avec les deux fichiers fournis par les camarades : `fpga.bin` (bitstream, déjà au format attendu par Linux) et `locod-cpu` (programme ARM). Sortie brute : `06_test_fpga/sortie_locod_fpga_factorized.txt`.
+
+D'après les noms de fonctions du programme (`conv_int8`, `conv_tile_*`, `conv0_float`), il fait tourner l'encodeur de `bmshj2018_factorized` : le GDN et la première convolution restent sur le CPU en flottant, les convolutions `conv2/4/6` sont calculées en entiers 8 bits, sur le CPU dans le mode « tout CPU » et sur le FPGA dans le mode « conv sur FPGA ».
+
+| | Tout CPU | Convolutions sur FPGA | Gain |
+|---|---|---|---|
+| GDN + conv0 (CPU dans les deux cas) | 505,4 ms | 497,8 ms | |
+| conv2/4/6 | 704,0 ms | 413,7 ms | x1,70 |
+| Encodeur, total | 1209,4 ms | 911,5 ms | x1,33 (-298 ms, -25 %) |
+| Latents différents (sur 3072) | 0 | 0 | |
+| Écart maximal | 0 | 0 | |
+
+Le FPGA est chargé en 67 ms (une seule fois). Le programme affiche « Résultat FPGA identique bit à bit au CPU : OUI » : le FPGA donne exactement le même résultat que le CPU.
+
+### Lecture
+
+- L'accélération des convolutions est réelle (x1,70) et sans aucune différence de résultat avec le CPU.
+- Le gain total est limité à x1,33 parce que plus de la moitié du temps (497,8 ms sur 911,5 ms, soit 55 %) est passée dans le GDN et la première convolution, qui restent sur le CPU. Même avec des convolutions infiniment rapides, l'encodeur ne descendrait pas sous 498 ms (gain maximal x2,43). Les prochains gains sont donc dans le GDN et conv0.
+- Comparaison avec notre référence CPU en flottant (`05_benchmark_carte`, 911 ms pour compression complète) : l'ordre de grandeur est le même, mais les deux chiffres ne se comparent pas directement (voir limites).
+
+### Limites
+
+- Une seule image (3072 latents vérifiés), une seule exécution : pas de moyenne ni d'écart entre exécutions.
+- Seul l'encodeur est mesuré (pas le codage rANS ni le décodeur), alors que notre référence de 911 ms inclut le codage entropique. Le calcul est en int8 pour les convolutions 2, 4 et 6 dans ce test, en flottant 32 bits dans notre référence : la précision n'est pas la même.
+- La qualité (PSNR) et le taux de compression sur les 200 images ne sont pas mesurés dans ce test : il faudra brancher le FPGA dans la chaîne complète (encodeur FPGA, codage rANS, décodeur) pour les obtenir.
+- Le rôle exact de chaque fonction est déduit des noms dans le programme, à confirmer avec les camarades.
+
 ## Comparaison des 5 modèles à débit égal et à qualité égale
 
 Script : `01_compressai/courbes_modeles.py` (mesures dans `01_compressai/courbes_modeles.csv`, graphique `01_compressai/courbes_modeles.png`).

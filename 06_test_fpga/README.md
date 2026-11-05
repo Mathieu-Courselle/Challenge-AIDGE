@@ -52,3 +52,15 @@ Pour la suite, demander un `.bin` déjà « byte swapped » (`bootgen -process_b
 
 - Prouvé : la chaîne conversion, `fpgautil`, `locod-cpu` fonctionne sur notre carte, et le FPGA calcule le même résultat que le CPU.
 - Pas prouvé : que notre modèle de Ballé tourne dans le FPGA. Il faut pour cela Vivado 2022.2 et Panda-Bambu pour générer notre propre bitstream.
+
+## Test sur le modèle factorized (5 novembre 2026)
+
+Avec `fpga.bin` (déjà au format Linux : mot de synchronisation `66 55 99 AA`, donc `bit2bin.py` n'est plus nécessaire) et `locod-cpu`, fournis par les camarades :
+
+```
+scp.exe fpga.bin locod-cpu root@192.168.0.10:/home/root/
+ssh.exe root@192.168.0.10 "chmod +x /home/root/locod-cpu && fpgautil -b /home/root/fpga.bin && /home/root/locod-cpu"
+```
+
+Résultat (`sortie_locod_fpga_factorized.txt`) : encodeur en 1209,4 ms tout CPU, 911,5 ms avec les convolutions conv2/4/6 sur FPGA, résultat identique bit à bit. Analyse dans `docs/resultats.md`. Les deux fichiers (4 Mo et 1,8 Mo) ne sont pas dans ce dépôt.
+
