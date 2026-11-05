@@ -110,30 +110,61 @@ Détails et procédure : `06_test_fpga/README.md`.
 
 Test du 5 novembre 2026 avec les deux fichiers fournis par les camarades : `fpga.bin` (bitstream, déjà au format attendu par Linux) et `locod-cpu` (programme ARM). Sortie brute : `06_test_fpga/sortie_locod_fpga_factorized.txt`.
 
-D'après les noms de fonctions du programme (`conv_int8`, `conv_tile_*`, `conv0_float`), il fait tourner l'encodeur de `bmshj2018_factorized` : le GDN et la première convolution restent sur le CPU en flottant, les convolutions `conv2/4/6` sont calculées en entiers 8 bits, sur le CPU dans le mode « tout CPU » et sur le FPGA dans le mode « conv sur FPGA ».
+D'après les noms de fonctions du programme (`conv_int8`, `conv_tile_*`, `conv0_float`), il fait tourner l'encodeur de `bmshj2018_factorized` : le GDN et la première convolution restent sur le CPU en flottant, les convolutions `conv2/4/6` sont calculées en entiers 8 bits, sur le CPU dans le mode « tout CPU » et sur le FPGA dans le mode « conv sur FPGA ». Les numéros 0, 2, 4, 6 sont les positions des couches dans le réseau (conv0, GDN, conv2, GDN, conv4, GDN, conv6) : 4 convolutions et 3 GDN.
+
+### Résultats
 
 | | Tout CPU | Convolutions sur FPGA | Gain |
 |---|---|---|---|
-| GDN + conv0 (CPU dans les deux cas) | 505,4 ms | 497,8 ms | |
-| conv2/4/6 | 704,0 ms | 413,7 ms | x1,70 |
+| GDN + conv0 (CPU dans les deux cas) | 505,4 ms | 497,8 ms | non significatif (-1,5 %, bruit de mesure) |
+| conv2/4/6 | 704,0 ms | 413,7 ms | x1,70 (-290 ms, -41 %) |
 | Encodeur, total | 1209,4 ms | 911,5 ms | x1,33 (-298 ms, -25 %) |
 | Latents différents (sur 3072) | 0 | 0 | |
 | Écart maximal | 0 | 0 | |
 
-Le FPGA est chargé en 67 ms (une seule fois). Le programme affiche « Résultat FPGA identique bit à bit au CPU : OUI » : le FPGA donne exactement le même résultat que le CPU.
+Le FPGA est chargé en 67 ms (une seule fois). Le programme affiche « Résultat FPGA identique bit à bit au CPU : OUI ».
+
+Répartition du temps : en tout CPU, GDN + conv0 pèse 42 % et conv2/4/6 58 %. Avec le FPGA, GDN + conv0 pèse 55 % et conv2/4/6 45 %.
+
+### Calcul par couche (déduit de l'architecture, N = 128, M = 192, filtres 5x5, image 64x64)
+
+| Couche | Rôle | Sortie | Millions de multiplications-additions (MMAC) |
+|---|---|---|---|
+| conv0 | 3 -> 128 canaux | 32x32 | 9,8 |
+| conv2 | 128 -> 128 | 16x16 | 104,9 |
+| conv4 | 128 -> 128 | 8x8 | 26,2 |
+| conv6 | 128 -> 192 | 4x4 | 9,8 |
+| 3 GDN | normalisation (somme sur 128 canaux, racine carrée, division) | 32x32, 16x16, 8x8 | environ 22 |
+
+Ces nombres sont calculés à partir des dimensions du modèle, pas lus dans le programme. Ils donnent :
+
+| Partie | Calcul | Temps | Débit |
+|---|---|---|---|
+| conv2/4/6 sur CPU (int8) | 140,9 MMAC | 704,0 ms | environ 200 MMAC/s |
+| conv2/4/6 sur FPGA | 140,9 MMAC | 413,7 ms | environ 340 MMAC/s |
+| GDN + conv0 sur CPU | environ 31,8 MMAC | 505,4 ms | environ 63 MMAC/s |
 
 ### Lecture
 
-- L'accélération des convolutions est réelle (x1,70) et sans aucune différence de résultat avec le CPU.
-- Le gain total est limité à x1,33 parce que plus de la moitié du temps (497,8 ms sur 911,5 ms, soit 55 %) est passée dans le GDN et la première convolution, qui restent sur le CPU. Même avec des convolutions infiniment rapides, l'encodeur ne descendrait pas sous 498 ms (gain maximal x2,43). Les prochains gains sont donc dans le GDN et conv0.
-- Comparaison avec notre référence CPU en flottant (`05_benchmark_carte`, 911 ms pour compression complète) : l'ordre de grandeur est le même, mais les deux chiffres ne se comparent pas directement (voir limites).
+- **Le FPGA est fiable** : résultat identique bit à bit au CPU, chargement en 67 ms.
+- **L'accélération des convolutions est réelle mais modeste** : x1,70, soit environ 340 MMAC/s contre 200 MMAC/s sur CPU. C'est peu pour un FPGA : une grande partie des 414 ms est probablement passée ailleurs que dans le calcul (copie des données dans la mémoire de l'accélérateur, découpage en tuiles, attente). À confirmer avec les camarades.
+- **Le goulot est maintenant le GDN et conv0** : 498 ms sur 911 ms (55 %). La loi d'Amdahl donne la limite : même avec des convolutions instantanées, l'encodeur ne descendrait pas sous 498 ms, soit un gain maximal de x2,43. Avec des convolutions deux fois plus rapides que sur le FPGA actuel (207 ms), le total serait d'environ 705 ms, soit x1,72.
+- **GDN + conv0 tourne à environ 63 MMAC/s**, le niveau d'un code C simple sans NEON mesuré en octobre (environ 63 MMAC/s, contre environ 220 MMAC/s avec NEON). Si cette partie atteignait la vitesse NEON, elle prendrait environ 145 ms et le total environ 560 ms (x2,2 par rapport au tout CPU), sans modifier le FPGA. Estimation à vérifier : les racines carrées et les divisions du GDN se vectorisent moins bien que des convolutions, le gain réel sera plus faible.
+- **Comparaison avec notre référence** (`05_benchmark_carte`, 911 ms par image en compression complète, flottant 32 bits, NEON) : les deux chiffres sont proches mais ne mesurent pas la même chose (voir limites).
 
 ### Limites
 
-- Une seule image (3072 latents vérifiés), une seule exécution : pas de moyenne ni d'écart entre exécutions.
-- Seul l'encodeur est mesuré (pas le codage rANS ni le décodeur), alors que notre référence de 911 ms inclut le codage entropique. Le calcul est en int8 pour les convolutions 2, 4 et 6 dans ce test, en flottant 32 bits dans notre référence : la précision n'est pas la même.
-- La qualité (PSNR) et le taux de compression sur les 200 images ne sont pas mesurés dans ce test : il faudra brancher le FPGA dans la chaîne complète (encodeur FPGA, codage rANS, décodeur) pour les obtenir.
-- Le rôle exact de chaque fonction est déduit des noms dans le programme, à confirmer avec les camarades.
+- Une seule image (3072 latents vérifiés), une seule exécution : pas de moyenne ni d'écart entre exécutions. Les chiffres au dixième de milliseconde donnent une fausse impression de précision.
+- Seul l'encodeur est mesuré (pas le codage rANS ni le décodeur), alors que notre référence de 911 ms inclut le codage entropique. Les convolutions 2, 4 et 6 sont en int8 dans ce test, en flottant 32 bits dans notre référence : la précision n'est pas la même.
+- « 0 latent différent » compare le FPGA au CPU en int8, pas au modèle en flottant. La perte de qualité due à l'int8 par rapport au flottant n'est pas mesurée ici (l'étude sur PC prévoit environ 1,4 dB pour l'int8 complet) : il faudra le PSNR et le taux de compression sur les 200 images avec le FPGA dans la chaîne complète (encodeur FPGA, codage rANS, décodeur).
+- Le rôle exact de chaque fonction est déduit des noms dans le programme, et le nombre de MMAC par couche de l'architecture : à confirmer avec les camarades.
+
+### Pistes
+
+- Répéter la mesure (au moins 10 fois) et donner la moyenne et l'écart.
+- Optimiser le GDN et conv0 sur le CPU (NEON) : gain le plus rapide.
+- Comprendre où part le temps des 414 ms du FPGA (transferts, tuiles) et le réduire.
+- Brancher le FPGA dans le banc de test (`05_benchmark_carte`) pour mesurer qualité et taux de compression sur les 200 images, et accélérer le décodeur.
 
 ## Comparaison des 5 modèles à débit égal et à qualité égale
 
