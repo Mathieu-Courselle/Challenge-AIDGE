@@ -30,3 +30,5 @@ board_data/
 *.npz
 qat_q3.pth
 energie.csv
+board_data_qat/
+board_data_qat/
