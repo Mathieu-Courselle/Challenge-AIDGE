@@ -1,17 +1,18 @@
-A. flottant, tout CPU (= Aidge)    :   296.9 ms
-B. int8, convolutions CPU seul     :    84.8 ms  (conv0+GDN   28.7 ms | conv2/4/6   56.1 ms, tuiles CPU 164 / FPGA   0)
-C. int8, conv2 sur FPGA seul       :   109.3 ms  (conv0+GDN   27.8 ms | conv2/4/6   81.5 ms, tuiles CPU  36 / FPGA 128)
-D. int8, conv2 sur FPGA + CPU      :    76.2 ms  (conv0+GDN   27.5 ms | conv2/4/6   48.8 ms, tuiles CPU 124 / FPGA  40)
+A. flottant, tout CPU (= Aidge)    :   297.2 ms
+B. int8, convolutions CPU seul     :    72.0 ms  (conv0+GDN   20.5 ms | conv2/4/6   51.5 ms, tuiles CPU 164 / FPGA   0)
+C. int8, conv2 sur FPGA seul       :   101.0 ms  (conv0+GDN   19.5 ms | conv2/4/6   81.4 ms, tuiles CPU  36 / FPGA 128)
+D. int8, conv2 sur FPGA + CPU      :    65.6 ms  (conv0+GDN   19.4 ms | conv2/4/6   46.3 ms, tuiles CPU 124 / FPGA  40)
 --- Diagnostic
 coeurs en ligne : 2 | fils : noyaux 2, tuiles CPU 2
-A sur 1 fil : 565.1 ms | B sur 1 fil : 155.6 ms (conv0+GDN 51.6, conv2/4/6 104.0)
-conv2/conv4/conv6 : B 39.8/14.8/1.5 ms | C 70.0/10.0/1.6 ms | D 35.8/11.2/1.7 ms
-C : preparation et copie des tuiles par le CPU 1.5 ms, attente du FPGA 63.7 ms
-B : conv0 5.3 ms, GDN + quantification 23.4 ms (GDN exact du mode A : 17.3 ms)
-GDN + quantification, couche 1 : version rapide (1/sqrt NEON) 16.03 ms | version exacte 30.97 ms -> rapide retenue
-duree d'une tache de 64 canaux : CPU 2.66 ms par fil (B) | FPGA 4.33 ms par accelerateur, 2 en parallele (C)
-chargement des poids de conv2 dans le FPGA (une fois) : 34.1 ms
-banc FPGA (conv2, tache de 64 canaux) : 1 accelerateur seul 3.83 ms | 2 accelerateurs ensemble 4.49 ms pour 2 taches
+A sur 1 fil : 568.3 ms | B sur 1 fil : 140.3 ms (conv0+GDN 35.6, conv2/4/6 104.7)
+conv2/conv4/conv6 : B 39.7/10.2/1.5 ms | C 69.8/10.1/1.6 ms | D 34.3/10.2/1.7 ms
+C : preparation et copie des tuiles par le CPU 1.6 ms, attente du FPGA 63.4 ms
+B : conv0 5.1 ms, GDN + quantification 15.4 ms (GDN exact du mode A : 17.4 ms)
+GDN rapide (B, fil 0, 3 couches) : copie + carres 2.1 ms | sommes creuses + 1/sqrt + quantification 11.8 ms | rangement HWC 0.2 ms
+GDN + quantification, couche 1 : version rapide (1/sqrt NEON) 10.47 ms | version exacte 30.51 ms -> rapide retenue
+duree d'une tache de 64 canaux : CPU 2.45 ms par fil (B) | FPGA 4.31 ms par accelerateur, 2 en parallele (C)
+chargement des poids de conv2 dans le FPGA (une fois) : 34.2 ms
+banc FPGA (conv2, tache de 64 canaux) : 1 accelerateur seul 3.83 ms | 2 accelerateurs ensemble 4.45 ms pour 2 taches
 ---
 int8 : B, C et D identiques bit a bit : OUI
 int8 / flottant : ecart max 0.243, symboles differents 23 / 848
