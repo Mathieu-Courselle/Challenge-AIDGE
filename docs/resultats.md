@@ -387,3 +387,70 @@ Gain sur le jeu réservé : **+0,14 dB et -2,7 % de débit** (sur l'entraînemen
 - Tester un pas d'apprentissage plus grand (1e-4) et plus d'époques.
 - Entraînement conscient de la quantification int8 (QAT), puis mesure sur FPGA.
 - Mêmes mesures pour les autres niveaux de qualité, si le choix de qualité change.
+
+## Tests de `locod-cpu 3` à `6` : encodeur int8, CPU et FPGA (5 et 6 novembre 2026)
+
+Chaque version enchaîne quatre configurations : **A** flottant tout CPU (équivalent Aidge), **B** int8 CPU seul, **C** int8 FPGA seul (accélérateurs conv2/4/6 de `fpga 3.bin`), **D** int8 FPGA + CPU. Image 64x64, 2 cœurs, bitstream à 100 MHz. Résultats bruts : `05_benchmark_carte/locod_data/`.
+
+### Évolution des temps de l'encodeur g_a (ms)
+
+| Version | A | B (CPU int8) | C (FPGA seul) | D (FPGA + CPU) | Mesure |
+|---|---|---|---|---|---|
+| `locod-cpu 3` | 536,7 | 312,9 | 389,3 | 246,6 | 3 séries |
+| `locod-cpu 4` | 377,6 | 137,4 | 355,6 | 141,2 | 6 images |
+| `locod-cpu 6` | 294,4 | **79,3** | 331,3 | 80,9 | 6 images, min 79,2 / max 79,5 |
+
+Le B passe de 313 à 79 ms entre les versions 3 et 6 (×3,9). Le désassemblage des binaires montre pourquoi : `locod-cpu 3` contient 8 instructions `vmlal.s16` (NEON), `locod-cpu 4` et `5` en contiennent 200 dans le travailleur de tuiles (`travailleur_cpu`), et `locod-cpu 6` ajoute `vmull.s8` / `vmlal.s8` / `vpadal`, `conv0_int16` et des tables pour la GDN.
+
+### Temps par couche du CPU int8 (B, 2 fils)
+
+| Poste | `locod-cpu 4` | `locod-cpu 6` |
+|---|---|---|
+| conv0 | 23,1 | 5,1 |
+| GDN | 19,5 | 17,1 |
+| quantification | 3,3 | 4,9 |
+| conv2 | 71,3 | 40,0 |
+| conv4 | 17,8 | 10,5 |
+| conv6 | 2,5 | 1,5 |
+| **Total** | **137,4** | **79,3** |
+
+Un fil seul : 264,0 ms (v4), 145,9 ms (v6) ; les 2 cœurs donnent un gain de ×1,84. Durée d'une tuile sur CPU : 1,10 ms (v4), 0,62 ms (v6). Avec la version 6, conv2 tourne à environ 2,6 GMAC/s (105 MMAC en 40 ms), proche du plafond NEON estimé du Cortex-A9 (environ 2 MAC par cycle et par cœur) : il reste peu à gagner sur les convolutions par le code. Les postes à travailler sont la GDN (22 % du temps) et la quantification.
+
+### Le FPGA n'apporte aucun gain
+
+- Un accélérateur prend 4,24 ms par tuile seul, mais 7,21 ms quand les quatre tournent ensemble (C). Le banc de la version 6 le confirme : 6,95 ms pour 4 tuiles, soit un gain de ×2,4 et non ×4 (cause probable : mémoire ou bus partagé, non vérifiée).
+- Les 4 accélérateurs offrent environ 18 % du débit des 2 cœurs (0,58 tuile/ms contre 3,2 tuiles/ms).
+- La préparation et la copie des tuiles ne sont pas le problème (20 à 34 ms sur plus de 300) : c'est le calcul de l'accélérateur qui est lent (environ 1,15 MAC par cycle à 100 MHz, avec 0,86 MMAC par tuile en moyenne, valeur estimée).
+- En D, 5 à 30 tuiles sur 164 vont au FPGA et le temps ne baisse pas (80,9 contre 79,3 ms).
+- Pour qu'un FPGA aide, il faudrait un accélérateur au moins 5 fois plus rapide (plus de MAC en parallèle) et un meilleur accès mémoire.
+
+### Qualité (6 images du dataset, tirage fixe)
+
+| | PyTorch | Carte |
+|---|---|---|
+| PSNR moyen | 25,14 dB | 25,09 dB (−0,05 dB) |
+| Symboles différents | | 16 à 34 sur 3 072 (0,5 à 1,1 %) |
+
+B, C et D sont identiques bit à bit sur toutes les images. Les 6 images tirées au hasard sont plus difficiles que la moyenne du dataset (30,5 dB sur 200 images). Le programme n'écrit que les 53 canaux actifs sur 192 ; la correspondance avec PyTorch est retrouvée par appariement monotone (validé : écart de contrôle identique).
+
+### Limites
+
+- Un seul bitstream (`fpga 3.bin`) et une seule taille d'image (64x64). Les temps de la version 3 viennent de 3 lancements ; ceux des versions 4 et 6 de 6 images.
+- Les débits en GMAC/s sont calculés avec les MAC théoriques de chaque couche (conv0 9,8 ; conv2 104,9 ; conv4 26,2 ; conv6 9,8 M) : la carte ne calcule peut-être que les canaux actifs, ce qui change les chiffres de conv6.
+- Aucune mesure d'énergie pour l'instant (`09_energie/` : script prêt, wattmètre nécessaire).
+- La carte n'a pas de réglage de fréquence (pas de `cpufreq`, 2 cœurs à 650 MHz), est inactive à 95 % et sans processus gênant : aucun gain à attendre côté système.
+
+## Entraînement conscient de l'int8 (QAT) (6 novembre 2026)
+
+Script : `08_affinage/affiner_qat.py`. Il simule l'int8 (poids par canal, entrées par couche) pendant l'entraînement, sur le même découpage 90 / 10 par image que l'affinage. Jeu réservé de 1 088 images.
+
+| Modèle | PSNR (dB) | Débit (bpp) |
+|---|---|---|
+| flottant d'origine | 30,44 | 0,299 |
+| int8 sans entraînement | 27,90 | 0,293 |
+| **int8 après QAT** (10 époques, échelles d'entraînement) | **29,42** | **0,289** |
+| flottant avec poids QAT | 29,78 | 0,296 |
+
+Lecture : l'entraînement récupère environ 1,5 dB en int8 (perte de 2,54 dB à 1,02 dB par rapport au flottant), avec un débit un peu plus bas. Un premier lancement a divergé à cause d'un gradient faux sur les valeurs saturées (corrigé). Un second lancement recalibrait les échelles en fin d'entraînement, ce qui faisait retomber le résultat à 28,38 dB : la recalibration a été supprimée, les échelles d'entraînement sont exportées. Le tableau ci-dessus est celui d'un lancement complet avec le script corrigé (3 000 pas, environ 3 minutes sur RTX 3060).
+
+Limites : perte int8 de 2,54 dB ici contre 1,40 dB dans l'étude de `quantif_int8.py` (jeux de calibration et de mesure différents : à rapprocher) ; le schéma de quantification (échelle par canal pour les poids, par couche pour les entrées) doit être confirmé avec celui de la chaîne Acetone / LoCoD ; de nouveaux poids imposent un nouvel export, `locod-cpu` et bitstream ; aucun test de ces poids sur la carte.

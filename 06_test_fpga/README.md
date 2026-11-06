@@ -79,3 +79,8 @@ Le nouveau `locod-cpu` lit une image PNG/PPM/float32 64x64 (`./locod2 image.png 
 | Écart avec PyTorch (sortie flottante de g_a) | 0,000 ; 0 / 3072 latents différents, sur les 3 images |
 
 Le calcul est exact, mais l'encodeur est environ 110 fois plus lent que le CPU seul (1209 ms) : environ 131 ms par appel de l'accélérateur pour 1024 appels par image (4,17 ms en simulation d'après les camarades), temps constant à 10 ms près, avec 34 s de temps système. À élucider avec les camarades (attente par scrutation ? pause fixe ? copies via `/dev/mem` ?). Résultats bruts dans `05_benchmark_carte/locod_data/`.
+
+
+## Tests de `locod-cpu 3` à `6` (5 et 6 novembre 2026)
+
+`fpga 3.bin` (quatre accélérateurs conv2/4/6) avec quatre versions de `locod-cpu`. Le CPU int8 passe de 313 à **79,3 ms** ; le FPGA seul reste à 331 ms et la configuration FPGA + CPU (80,9 ms) ne gagne rien sur le CPU seul : un accélérateur prend 4,24 ms par tuile (7,21 ms à quatre) contre 0,62 ms pour un cœur CPU. Tableaux par version et par couche, analyse et limites : `docs/resultats.md`, section « Tests de `locod-cpu` 3 à 6 ». Lancer : `bash lancer_banc.sh 6 locod4` dans `05_benchmark_carte/` (variable `LOCOD_BIN` pour choisir la version).

@@ -20,6 +20,7 @@ MODE=${2:-}
 BOARD_IP=${BOARD_IP:-192.168.0.10}
 WIN_STAGE=${WIN_STAGE:-/mnt/c/Users/hugop/balle_carte}
 cd "$(dirname "$0")"
+[ "$MODE" = "locod4" ] && exec bash lancer_locod4.sh "$N"   # locod-cpu 4 + fpga 3.bin, plusieurs images, planche avant / apres
 [ "$MODE" = "locod" ] && exec bash lancer_locod.sh "$N"   # test du locod-cpu / bitstream des camarades (voir lancer_locod.sh)
 
 etape() { echo ""; echo "=== $1"; }

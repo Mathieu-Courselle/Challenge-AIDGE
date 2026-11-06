@@ -1,0 +1,17 @@
+A. flottant, tout CPU (= Aidge)    :   297.7 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.2 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   327.4 ms  (conv0+GDN   24.9 ms | conv2/4/6  302.5 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.6 ms  (conv0+GDN   25.0 ms | conv2/4/6   56.6 ms, tuiles CPU 157 / FPGA   7)
+--- Diagnostic
+coeurs en ligne : 2 | fils : noyaux 2, tuiles CPU 2
+A sur 1 fil : 565.3 ms | B sur 1 fil : 145.9 ms (conv0+GDN 41.8, conv2/4/6 104.1)
+conv2/conv4/conv6 : B 40.0/10.5/1.5 ms | C 203.0/77.5/22.0 ms | D 44.8/10.2/1.6 ms
+C : preparation et copie des tuiles par le CPU 34.0 ms, attente du FPGA 247.5 ms
+B : conv0 5.1 ms, GDN 17.1 ms, quantification 4.9 ms
+duree d'une tuile : CPU 0.62 ms par fil (B) | FPGA 7.21 ms par accelerateur, 4 en parallele (C)
+banc FPGA (conv2) : 1 accelerateur seul 4.24 ms par tuile | 4 accelerateurs ensemble 6.95 ms pour 4 tuiles
+---
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.243, symboles differents 23 / 848
+latents int8 (D) 53x4x4 ecrits dans lat4_0.bin (canaux actifs : voir canaux_latents.json)
+Verification : OK

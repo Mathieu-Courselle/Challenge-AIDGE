@@ -1,0 +1,90 @@
+{
+ "conv0": {
+  "type": "Conv2d",
+  "amax_entree": 0.7478860396891832,
+  "echelle_entree": 0.005888866454245537,
+  "forme_poids": [
+   128,
+   3,
+   5,
+   5
+  ]
+ },
+ "conv1": {
+  "type": "Conv2d",
+  "amax_entree": 0.4667056314647198,
+  "echelle_entree": 0.0036748474918481874,
+  "forme_poids": [
+   128,
+   128,
+   5,
+   5
+  ]
+ },
+ "conv2": {
+  "type": "Conv2d",
+  "amax_entree": 1.0773850545287131,
+  "echelle_entree": 0.008483346886052859,
+  "forme_poids": [
+   128,
+   128,
+   5,
+   5
+  ]
+ },
+ "conv3": {
+  "type": "Conv2d",
+  "amax_entree": 1.121223086118698,
+  "echelle_entree": 0.008828528237155103,
+  "forme_poids": [
+   192,
+   128,
+   5,
+   5
+  ]
+ },
+ "conv4": {
+  "type": "ConvTranspose2d",
+  "amax_entree": 26.092126893997193,
+  "echelle_entree": 0.20544981806297002,
+  "forme_poids": [
+   192,
+   128,
+   5,
+   5
+  ]
+ },
+ "conv5": {
+  "type": "ConvTranspose2d",
+  "amax_entree": 4.078288975358009,
+  "echelle_entree": 0.0321125116169922,
+  "forme_poids": [
+   128,
+   128,
+   5,
+   5
+  ]
+ },
+ "conv6": {
+  "type": "ConvTranspose2d",
+  "amax_entree": 1.116869328916073,
+  "echelle_entree": 0.008794246684378526,
+  "forme_poids": [
+   128,
+   128,
+   5,
+   5
+  ]
+ },
+ "conv7": {
+  "type": "ConvTranspose2d",
+  "amax_entree": 0.6499426193535328,
+  "echelle_entree": 0.005117658420106558,
+  "forme_poids": [
+   128,
+   3,
+   5,
+   5
+  ]
+ }
+}

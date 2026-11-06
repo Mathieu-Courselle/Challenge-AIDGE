@@ -1,0 +1,48 @@
+=== image 0
+A. flottant, tout CPU (= Aidge)    :   297.7 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.2 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   327.4 ms  (conv0+GDN   24.9 ms | conv2/4/6  302.5 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.6 ms  (conv0+GDN   25.0 ms | conv2/4/6   56.6 ms, tuiles CPU 157 / FPGA   7)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.243, symboles differents 23 / 848
+Verification : OK
+=== image 1
+A. flottant, tout CPU (= Aidge)    :   294.2 ms
+B. int8, convolutions CPU seul     :    79.2 ms  (conv0+GDN   27.0 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   326.3 ms  (conv0+GDN   24.8 ms | conv2/4/6  301.4 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.3 ms  (conv0+GDN   24.8 ms | conv2/4/6   56.5 ms, tuiles CPU 157 / FPGA   7)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.193, symboles differents 16 / 848
+Verification : OK
+=== image 2
+A. flottant, tout CPU (= Aidge)    :   293.5 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.1 ms | conv2/4/6   52.2 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   330.8 ms  (conv0+GDN   24.7 ms | conv2/4/6  306.1 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.4 ms  (conv0+GDN   24.7 ms | conv2/4/6   56.7 ms, tuiles CPU 149 / FPGA  15)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.223, symboles differents 34 / 848
+Verification : OK
+=== image 3
+A. flottant, tout CPU (= Aidge)    :   293.6 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.2 ms | conv2/4/6   52.0 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   333.7 ms  (conv0+GDN   24.8 ms | conv2/4/6  308.9 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    78.9 ms  (conv0+GDN   24.7 ms | conv2/4/6   54.1 ms, tuiles CPU 159 / FPGA   5)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.257, symboles differents 26 / 848
+Verification : OK
+=== image 4
+A. flottant, tout CPU (= Aidge)    :   293.6 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.1 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   335.8 ms  (conv0+GDN   24.6 ms | conv2/4/6  311.1 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.4 ms  (conv0+GDN   24.9 ms | conv2/4/6   56.5 ms, tuiles CPU 156 / FPGA   8)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.290, symboles differents 34 / 848
+Verification : OK
+=== image 5
+A. flottant, tout CPU (= Aidge)    :   294.1 ms
+B. int8, convolutions CPU seul     :    79.5 ms  (conv0+GDN   27.3 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   334.0 ms  (conv0+GDN   24.8 ms | conv2/4/6  309.2 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    80.9 ms  (conv0+GDN   24.8 ms | conv2/4/6   56.1 ms, tuiles CPU 158 / FPGA   6)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.341, symboles differents 30 / 848
+Verification : OK

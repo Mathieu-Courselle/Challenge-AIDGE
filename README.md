@@ -38,6 +38,9 @@ Carte PYNQ-Z2 : fpgautil -b fpga.bin puis ./locod-cpu
 | `04_docker_sdk/` | `Dockerfile` de l'image `sdk_pynqz2` (compilation ARM) |
 | `05_benchmark_carte/` | Benchmark complet sur la carte : encodeur + codeur rANS + décodeur en C, 200 images, comparaison avec le PC |
 | `06_test_fpga/` | Test du FPGA sur la carte : conversion du bitstream (`bit2bin.py`), rapport lisible (`rapport_fpga.py`), sortie du test |
+| `07_test_acetone_ga/` | Test de l'export Acetone de g_a sur PC et sur la carte |
+| `08_affinage/` | Affinage sur le dataset (`affiner.py`), entraînement int8 (`affiner_qat.py`), encodage / décodage (`codec.py`) |
+| `09_energie/` | Mesure de l'énergie par image avec un wattmètre (`energie.py`, `boucle_energie.sh`) |
 | `docs/` | `resultats.md` (chiffres mesurés), `commandes.md` (commandes utiles) |
 
 Les fichiers `.onnx` sont versionnés dans `03_export_onnx/<modèle>/`. On peut les régénérer avec `export_onnx.py`.

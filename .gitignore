@@ -26,3 +26,7 @@ board_data/
 08_affinage/finetuned_q3.pth
 08_affinage/*.bin
 08_affinage/*.png
+
+*.npz
+qat_q3.pth
+energie.csv

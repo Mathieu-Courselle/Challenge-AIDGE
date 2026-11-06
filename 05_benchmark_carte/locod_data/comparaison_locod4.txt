@@ -1,0 +1,15 @@
+canaux actifs retrouves : 53 | ecart max carte / PyTorch sur ces canaux : 0.341
+image 0 : PSNR PyTorch 31.60 dB | carte 31.44 dB | symboles differents 23 / 3072
+image 1 : PSNR PyTorch 31.67 dB | carte 31.61 dB | symboles differents 16 / 3072
+image 2 : PSNR PyTorch 22.29 dB | carte 22.27 dB | symboles differents 34 / 3072
+image 3 : PSNR PyTorch 20.42 dB | carte 20.43 dB | symboles differents 26 / 3072
+image 4 : PSNR PyTorch 19.78 dB | carte 19.77 dB | symboles differents 34 / 3072
+image 5 : PSNR PyTorch 25.07 dB | carte 25.02 dB | symboles differents 30 / 3072
+moyenne : PyTorch 25.14 dB | carte 25.09 dB | symboles differents 27.2 / 3072
+planche enregistree : locod_data/planche_locod4.png
+
+Temps moyens de l'encodeur sur la carte (6 images) :
+  A. flottant, tout CPU   294.4 ms (min 293.5, max 297.7)
+  B. int8, CPU seul       79.3 ms (min 79.2, max 79.5)
+  C. int8, FPGA seul      331.3 ms (min 326.3, max 335.8)
+  D. int8, FPGA + CPU     80.9 ms (min 78.9, max 81.6)
