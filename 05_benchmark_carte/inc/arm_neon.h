@@ -30,3 +30,6 @@ static inline int32x4_t vmaxq_s32(int32x4_t a,int32x4_t b){ int32x4_t r; for(int
 static inline int16x4_t vmovn_s32(int32x4_t a){ return __builtin_convertvector(a,int16x4_t); }
 static inline int16x8_t vcombine_s16(int16x4_t a,int16x4_t b){ int16x8_t r; memcpy(&r,&a,8); memcpy((char*)&r+8,&b,8); return r; }
 static inline int8x8_t vmovn_s16(int16x8_t a){ return __builtin_convertvector(a,int8x8_t); }
+/* ---- racine carree inverse (estimation 8 bits comme le materiel, puis iterations de Newton) ---- */
+static inline float32x4_t vrsqrteq_f32(float32x4_t a){ float32x4_t r; for(int i=0;i<4;i++){ float y=1.0f/__builtin_sqrtf(a[i]); uint32_t u; memcpy(&u,&y,4); u&=~0x7FFFu; memcpy(&y,&u,4); r[i]=y; } return r; }
+static inline float32x4_t vrsqrtsq_f32(float32x4_t a,float32x4_t b){ return (3.0f-a*b)*0.5f; }

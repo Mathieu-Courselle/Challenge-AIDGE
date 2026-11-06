@@ -137,7 +137,7 @@ Piège : les noms de fichiers contenant des espaces cassent `fpgautil` (« fpga 
 `balle.c` est notre implémentation complète (encodeur, rANS, décodeur) : on peut la recompiler et l'accélérer seul.
 - **Deux cœurs** (fait, à mesurer sur la carte) : `BALLE_THREADS=2` coupe chaque couche en deux moitiés de lignes de sortie. Le résultat est identique bit à bit à la version à un fil (vérifié sur PC : octets, PSNR et symboles identiques, 0 écart avec la référence numpy). Lancer : `THREADS=2 bash lancer_banc.sh 50` puis comparer avec `bash lancer_banc.sh 50` (référence : 922,7 ms de compression, 861,8 ms de décompression sur 200 images).
 - **Deux cœurs, mesuré sur la carte (50 images)** : compression 907,1 -> 439,3 ms (x2,06), décompression 863,0 -> 425,4 ms (x2,03) ; octets (163,3 en moyenne) et PSNR (30,51 dB) identiques.
-- **Noyau int8 NEON** (`BALLE_INT8=int8.bin`) avec les poids du QAT : convolutions et déconvolutions de g_a **et** g_s en entiers 8 bits (`vmlal_lane_s16`, accumulation 32 bits), GDN et codage rANS en flottant ; même calcul que la fausse quantification de `affiner_qat.py`. Testé sur PC (`test_balle_int8.py`, modèle aléatoire) : 0 symbole différent de la référence numpy sur l'encodeur, décodeur identique couche par couche (erreur relative 1e-7). Pas encore mesuré sur la carte.
+- **Noyau int8 NEON** (`BALLE_INT8=int8.bin`) avec les poids du QAT : convolutions et déconvolutions de g_a **et** g_s en entiers 8 bits (`vmlal_lane_s16`, accumulation 32 bits), GDN et codage rANS en flottant ; même calcul que la fausse quantification de `affiner_qat.py`. Testé sur PC (`test_balle_int8.py`, modèle aléatoire) : 0 symbole différent de la référence numpy sur l'encodeur, décodeur identique couche par couche (erreur relative 1e-7). **Mesuré sur la carte (50 images, 2 fils) : compression 206,1 ms, décompression 202,6 ms** (flottant 1 fil : 907,1 / 863,0 ms), 157,4 octets, 29,80 dB. Détails : `docs/resultats.md`.
 
 ```bash
 cd ~/Challenge-AIDGE/05_benchmark_carte && source ~/venv-cai/bin/activate
@@ -146,3 +146,14 @@ python3 export_int8.py ../08_affinage/qat_q3_int8.npz board_data_qat/int8.bin   
 DATA=board_data_qat INT8=1 THREADS=2 bash lancer_banc.sh 50
 ```
 `ref.csv` (colonne « PC ») est calculé avec le modèle QAT en flottant ; le PSNR de la carte (int8) doit être proche de 29,4 dB (flottant d'origine : 30,44 dB).
+
+### Réglages de `balle.c` (variables d'environnement, passées par `lancer_banc.sh`)
+
+| Variable (lanceur) | Effet |
+|---|---|
+| `THREADS=2` (`BALLE_THREADS`) | deux cœurs (défaut 1) |
+| `INT8=1` avec `DATA=board_data_qat` (`BALLE_INT8`) | noyaux int8 avec les poids QAT |
+| `PROFILE=1` (`BALLE_PROFILE`) | affiche le temps par étape (convolutions, GDN, bordures / quantification, codage rANS) pour la compression et la décompression |
+| `GDN=fast` ou `GDN=exact` (`BALLE_GDN`) | GDN avec 1/racine carrée par estimation NEON et 2 itérations de Newton (défaut) ou avec racine carrée et division scalaires (comportement d'origine) |
+
+La GDN lit maintenant la matrice gamma une fois pour 4 pixels au lieu d'une fois par pixel (ordre des sommes inchangé, résultat identique bit à bit au calcul précédent en mode `exact`). Sur PC (modèle aléatoire) : 0 symbole différent de la référence numpy en mode rapide ; l'image reconstruite diffère de la version exacte sur 2 pixels sur 36 864 (un niveau de gris).

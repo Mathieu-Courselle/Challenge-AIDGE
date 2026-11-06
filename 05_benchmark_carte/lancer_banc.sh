@@ -12,6 +12,7 @@
 #   BOARD_IP   adresse de la carte           (defaut 192.168.0.10)
 #   WIN_STAGE  dossier d'echange cote Windows (defaut /mnt/c/Users/hugop/balle_carte)
 #   DATA       dossier des donnees (defaut board_data) ; INT8=1 active les noyaux int8 avec $DATA/int8.bin
+#   PROFILE=1  chronometrage par etape ; GDN=exact|fast  (defaut fast)
 #   THREADS    fils de calcul de balle sur la carte : 1 (defaut, reference) ou 2 (les deux coeurs). Ex. :  THREADS=2 bash lancer_banc.sh 50
 #
 # Le mot de passe de la carte est demande 3 fois (envoi, lancement, recuperation).
@@ -21,6 +22,8 @@ N=${1:-200}
 MODE=${2:-}
 BOARD_IP=${BOARD_IP:-192.168.0.10}
 THREADS=${THREADS:-1}
+PROFILE=${PROFILE:-0}         # 1 = chronometrage par etape (convolutions, GDN, bordures, rANS)
+GDN=${GDN:-fast}              # fast = 1/sqrt NEON (defaut) ; exact = racine carree et division scalaires
 DATA=${DATA:-board_data}      # dossier des poids et des images (board_data_qat pour le modele QAT)
 INT8=${INT8:-0}               # 1 = noyaux int8 (il faut $DATA/int8.bin)
 WIN_STAGE=${WIN_STAGE:-/mnt/c/Users/hugop/balle_carte}
@@ -64,7 +67,7 @@ fi
 ( cd "$WIN_STAGE" && scp.exe $SEND root@"$BOARD_IP":/home/root/ )
 
 etape "4/7 lancement sur la carte"
-CMD="cd /home/root && chmod +x $EXEC && BALLE_THREADS=$THREADS $ENVINT ./balle weights.bin images.bin $N board.csv check.bin recon.bin 2>&1 | tee resultats_banc.txt"
+CMD="cd /home/root && chmod +x $EXEC && BALLE_THREADS=$THREADS BALLE_PROFILE=$PROFILE BALLE_GDN=$GDN $ENVINT ./balle weights.bin images.bin $N board.csv check.bin recon.bin 2>&1 | tee resultats_banc.txt"
 [ "$MODE" = "acetone" ] && CMD="$CMD && ./balle_acetone weights.bin images.bin $N acetone.csv check.bin 2>&1 | tee -a resultats_banc.txt"
 # pas de tube cote Windows : sinon la demande de mot de passe et la progression ne s'affichent pas
 # (la sortie est enregistree sur la carte par tee, puis recuperee a l'etape suivante)

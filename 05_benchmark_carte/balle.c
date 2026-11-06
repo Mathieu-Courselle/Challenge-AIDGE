@@ -57,6 +57,13 @@ static void par_for(int n, void (*fn)(void *, int, int), void *a) {
     pthread_join(t, NULL);
 }
 
+/* ---- chronometrage par etape (BALLE_PROFILE=1) : conv, GDN, bordures/quantification, codage rANS ---- */
+static int PROF = 0, PHASE = 0;      /* PHASE : 0 = compression, 1 = decompression */
+enum { P_CONV, P_GDN, P_PAD, P_RANS, P_NB };
+static double prof[2][P_NB];
+#define PROF_BEGIN double t_prof = PROF ? now_ms() : 0
+#define PROF_END(k) do { if (PROF) prof[PHASE][k] += now_ms() - t_prof; } while (0)
+
 static void load_weights(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "impossible d'ouvrir %s\n", path); exit(1); }
@@ -113,8 +120,10 @@ static void conv_s2_rows(const float *inp, const layer_t *L, int hin, int win, f
 typedef struct { const float *inp; const layer_t *L; int hin, win; float *out; } cjob_t;
 static void conv_s2_w(void *a, int lo, int hi) { cjob_t *j = a; conv_s2_rows(j->inp, j->L, j->hin, j->win, j->out, lo, hi); }
 static void conv_s2(const float *inp, const layer_t *L, int hin, int win, float *out) {
+    PROF_BEGIN;
     cjob_t j = { inp, L, hin, win, out };
     par_for(hin / 2, conv_s2_w, &j);
+    PROF_END(P_CONV);
 }
 
 /* ---- deconvolution 5x5 stride 2 padding 2 output_padding 1 : sortie 2h x 2w ---- */
@@ -158,32 +167,66 @@ static void deconv_s2_rows(const float *inp, const layer_t *L, int hin, int win,
 
 static void deconv_s2_w(void *a, int lo, int hi) { cjob_t *j = a; deconv_s2_rows(j->inp, j->L, j->hin, j->win, j->out, lo, hi); }
 static void deconv_s2(const float *inp, const layer_t *L, int hin, int win, float *out) {
+    PROF_BEGIN;
     cjob_t j = { inp, L, hin, win, out };
     par_for(2 * hin, deconv_s2_w, &j);
+    PROF_END(P_CONV);
 }
 
-/* ---- GDN (inverse=0) / IGDN (inverse=1), sur place, NHWC, C = N canaux ---- */
+/* ---- GDN (inverse=0) / IGDN (inverse=1), sur place, NHWC, C = N canaux ----
+   sortie_i = x_i / sqrt(t_i)   (GDN)   ou   x_i * sqrt(t_i)   (IGDN),   t_i = beta_i + somme_j gamma_ji * x_j^2
+   Version rapide (defaut) : 1/sqrt(t) par estimation NEON + 2 iterations de Newton (precision flottante), pas de division ;
+   BALLE_GDN=exact : racine carree et division scalaires (comportement d'origine).
+   La matrice gamma (64 Ko) est relue une fois pour 4 pixels au lieu d'une fois par pixel ; l'ordre des sommes est inchange. */
+static int GDN_FAST = 1;
+static inline float32x4_t gdn_finish(float32x4_t xv, float32x4_t tv, int inverse) {
+    if (GDN_FAST) {
+        float32x4_t r = vrsqrteq_f32(tv);
+        r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(tv, r), r));
+        r = vmulq_f32(r, vrsqrtsq_f32(vmulq_f32(tv, r), r));
+        return inverse ? vmulq_f32(vmulq_f32(xv, tv), r) : vmulq_f32(xv, r);
+    }
+    float t[4], x[4], o[4];
+    vst1q_f32(t, tv); vst1q_f32(x, xv);
+    for (int k = 0; k < 4; k++) { float n = sqrtf(t[k]); o[k] = inverse ? x[k] * n : x[k] / n; }
+    return vld1q_f32(o);
+}
+
 static void gdn_rows(float *x, const gdn_t *g, int inverse, int p0, int p1) {
     const int C = g->c;
-    float x2[256];
-    for (int p = p0; p < p1; p++) {
-        float *px = x + (size_t)p * C;
-        for (int i = 0; i < C; i++) x2[i] = px[i] * px[i];
-        for (int cb = 0; cb < C; cb += 16) {
-            float32x4_t a0 = vld1q_f32(g->beta + cb), a1 = vld1q_f32(g->beta + cb + 4),
-                        a2 = vld1q_f32(g->beta + cb + 8), a3 = vld1q_f32(g->beta + cb + 12);
+    float x2[4][256];
+    int p = p0;
+    for (; p + 4 <= p1; p += 4) {
+        float *px0 = x + (size_t)p * C, *px1 = px0 + C, *px2 = px1 + C, *px3 = px2 + C;
+        for (int i = 0; i < C; i++) { x2[0][i] = px0[i] * px0[i]; x2[1][i] = px1[i] * px1[i]; x2[2][i] = px2[i] * px2[i]; x2[3][i] = px3[i] * px3[i]; }
+        for (int cb = 0; cb < C; cb += 8) {
+            const float32x4_t b0 = vld1q_f32(g->beta + cb), b1 = vld1q_f32(g->beta + cb + 4);
+            float32x4_t a00 = b0, a01 = b1, a10 = b0, a11 = b1, a20 = b0, a21 = b1, a30 = b0, a31 = b1;
             const float *w = g->gt + cb;
             for (int ci = 0; ci < C; ci++, w += C) {
-                float s = x2[ci];
-                a0 = vmlaq_n_f32(a0, vld1q_f32(w), s);      a1 = vmlaq_n_f32(a1, vld1q_f32(w + 4), s);
-                a2 = vmlaq_n_f32(a2, vld1q_f32(w + 8), s);  a3 = vmlaq_n_f32(a3, vld1q_f32(w + 12), s);
+                const float32x4_t w0 = vld1q_f32(w), w1 = vld1q_f32(w + 4);
+                float s = x2[0][ci]; a00 = vmlaq_n_f32(a00, w0, s); a01 = vmlaq_n_f32(a01, w1, s);
+                s = x2[1][ci];       a10 = vmlaq_n_f32(a10, w0, s); a11 = vmlaq_n_f32(a11, w1, s);
+                s = x2[2][ci];       a20 = vmlaq_n_f32(a20, w0, s); a21 = vmlaq_n_f32(a21, w1, s);
+                s = x2[3][ci];       a30 = vmlaq_n_f32(a30, w0, s); a31 = vmlaq_n_f32(a31, w1, s);
             }
-            float t[16];
-            vst1q_f32(t, a0); vst1q_f32(t + 4, a1); vst1q_f32(t + 8, a2); vst1q_f32(t + 12, a3);
-            for (int k = 0; k < 16; k++) {
-                float n = sqrtf(t[k]);
-                px[cb + k] = inverse ? px[cb + k] * n : px[cb + k] / n;
+            vst1q_f32(px0 + cb, gdn_finish(vld1q_f32(px0 + cb), a00, inverse)); vst1q_f32(px0 + cb + 4, gdn_finish(vld1q_f32(px0 + cb + 4), a01, inverse));
+            vst1q_f32(px1 + cb, gdn_finish(vld1q_f32(px1 + cb), a10, inverse)); vst1q_f32(px1 + cb + 4, gdn_finish(vld1q_f32(px1 + cb + 4), a11, inverse));
+            vst1q_f32(px2 + cb, gdn_finish(vld1q_f32(px2 + cb), a20, inverse)); vst1q_f32(px2 + cb + 4, gdn_finish(vld1q_f32(px2 + cb + 4), a21, inverse));
+            vst1q_f32(px3 + cb, gdn_finish(vld1q_f32(px3 + cb), a30, inverse)); vst1q_f32(px3 + cb + 4, gdn_finish(vld1q_f32(px3 + cb + 4), a31, inverse));
+        }
+    }
+    for (; p < p1; p++) {          /* pixels restants (moins de 4) */
+        float *px = x + (size_t)p * C;
+        for (int i = 0; i < C; i++) x2[0][i] = px[i] * px[i];
+        for (int cb = 0; cb < C; cb += 8) {
+            float32x4_t a0 = vld1q_f32(g->beta + cb), a1 = vld1q_f32(g->beta + cb + 4);
+            const float *w = g->gt + cb;
+            for (int ci = 0; ci < C; ci++, w += C) {
+                const float s = x2[0][ci];
+                a0 = vmlaq_n_f32(a0, vld1q_f32(w), s); a1 = vmlaq_n_f32(a1, vld1q_f32(w + 4), s);
             }
+            vst1q_f32(px + cb, gdn_finish(vld1q_f32(px + cb), a0, inverse)); vst1q_f32(px + cb + 4, gdn_finish(vld1q_f32(px + cb + 4), a1, inverse));
         }
     }
 }
@@ -191,14 +234,18 @@ static void gdn_rows(float *x, const gdn_t *g, int inverse, int p0, int p1) {
 typedef struct { float *x; const gdn_t *g; int inverse; } gjob_t;
 static void gdn_w(void *a, int lo, int hi) { gjob_t *j = a; gdn_rows(j->x, j->g, j->inverse, lo, hi); }
 static void gdn(float *x, const gdn_t *g, int npix, int inverse) {
+    PROF_BEGIN;
     gjob_t j = { x, g, inverse };
     par_for(npix, gdn_w, &j);
+    PROF_END(P_GDN);
 }
 
 static void pad_copy(const float *src, int h, int w, int c, int p, float *dst) {
+    PROF_BEGIN;
     const int wp = w + 2 * p;
     memset(dst, 0, (size_t)(h + 2 * p) * wp * c * 4);
     for (int y = 0; y < h; y++) memcpy(dst + ((size_t)(y + p) * wp + p) * c, src + (size_t)y * w * c, (size_t)w * c * 4);
+    PROF_END(P_PAD);
 }
 
 /* ---- codage entropique rANS (probabilites 16 bits, tables du modele CompressAI) ---- */
@@ -210,6 +257,7 @@ static void rput(enc_t *e, uint32_t start, uint32_t freq) {
 }
 
 static int entropy_encode(const int32_t *sym, uint8_t *out, int cap) {
+    PROF_BEGIN;
     const int NS = M * 16;
     uint8_t *tmp = xmalloc(cap), *end = tmp + cap;
     enc_t e = { end, RANS_L };
@@ -226,10 +274,12 @@ static int entropy_encode(const int32_t *sym, uint8_t *out, int cap) {
     e.ptr -= 4; e.ptr[0] = e.x; e.ptr[1] = e.x >> 8; e.ptr[2] = e.x >> 16; e.ptr[3] = e.x >> 24;
     int n = (int)(end - e.ptr);
     memcpy(out, e.ptr, n); free(tmp);
+    PROF_END(P_RANS);
     return n;
 }
 
 static void entropy_decode(const uint8_t *buf, int32_t *sym) {
+    PROF_BEGIN;
     const int NS = M * 16;
     const uint8_t *p = buf;
     uint32_t x = p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); p += 4;
@@ -251,6 +301,7 @@ static void entropy_decode(const uint8_t *buf, int32_t *sym) {
         } else val = v;
         sym[i] = val + offs[c];
     }
+    PROF_END(P_RANS);
 }
 
 /* ---- code Acetone branchable ---- */
@@ -336,8 +387,10 @@ static void convq_rows(const qjob_t *J, int y0, int y1) {
 }
 static void convq_w(void *a, int lo, int hi) { convq_rows((const qjob_t *)a, lo, hi); }
 static void convq(const int8_t *inp, const layer_t *L, const qlayer_t *Q, int hin, int win, float *out) {
+    PROF_BEGIN;
     qjob_t j = { inp, L, Q, hin, win, out };
     par_for(hin / 2, convq_w, &j);
+    PROF_END(P_CONV);
 }
 
 static void deconvq_rows(const qjob_t *J, int y0, int y1) {
@@ -369,12 +422,15 @@ static void deconvq_rows(const qjob_t *J, int y0, int y1) {
 }
 static void deconvq_w(void *a, int lo, int hi) { deconvq_rows((const qjob_t *)a, lo, hi); }
 static void deconvq(const int8_t *inp, const layer_t *L, const qlayer_t *Q, int hin, int win, float *out) {
+    PROF_BEGIN;
     qjob_t j = { inp, L, Q, hin, win, out };
     par_for(2 * hin, deconvq_w, &j);
+    PROF_END(P_CONV);
 }
 
 /* quantification int8 (arrondi au plus proche, egalite vers le pair, comme torch.round) + bordure de zeros */
 static void pad_quant(const float *src, int h, int w, int c, int p, int8_t *dst, float inv) {
+    PROF_BEGIN;
     const int wp = w + 2 * p;
     const float32x4_t vinv = vdupq_n_f32(inv), magic = vdupq_n_f32(12582912.0f);
     const int32x4_t hi = vdupq_n_s32(127), lo = vdupq_n_s32(-127);
@@ -388,6 +444,7 @@ static void pad_quant(const float *src, int h, int w, int c, int p, int8_t *dst,
             vst1_s8(d + k, vmovn_s16(vcombine_s16(vmovn_s32(i0), vmovn_s32(i1))));
         }
     }
+    PROF_END(P_PAD);
 }
 static int8_t q8(float v, float inv) { long r = lrintf(v * inv); return (int8_t)(r > 127 ? 127 : (r < -127 ? -127 : r)); }
 
@@ -439,6 +496,7 @@ __attribute__((unused)) static void stub_gs(const float *in, float **out) {
 #endif
 
 static int encode_image(const uint8_t *img, uint8_t *out, int32_t *sym) {
+    PHASE = 0;
 #ifdef USE_ACETONE_ENC
     static float xin[3 * IMG * IMG];
     float *yo = NULL;
@@ -474,6 +532,7 @@ static int encode_image(const uint8_t *img, uint8_t *out, int32_t *sym) {
 }
 
 static void decode_image(const uint8_t *buf, int32_t *sym) {
+    PHASE = 1;
     entropy_decode(buf, sym);
 #ifdef USE_ACETONE_DEC
     static float *yin;
@@ -507,7 +566,8 @@ int main(int argc, char **argv) {
     if (argc < 5) { fprintf(stderr, "usage: %s weights.bin images.bin N sortie.csv [check.bin|-] [recon.bin]\n", argv[0]); return 1; }
     { const char *e = getenv("BALLE_THREADS"); NT = e ? atoi(e) : 1; if (NT < 1) NT = 1; if (NT > 2) NT = 2; }
     load_weights(argv[1]); alloc_buffers();
-    printf("fils de calcul : %d\n", NT);
+    { const char *g = getenv("BALLE_GDN"); GDN_FAST = !(g && !strcmp(g, "exact")); const char *pf = getenv("BALLE_PROFILE"); PROF = pf && *pf && *pf != '0'; }
+    printf("fils de calcul : %d | GDN : %s%s\n", NT, GDN_FAST ? "rapide (1/sqrt NEON)" : "exacte", PROF ? " | chronometrage par etape" : "");
     { const char *e = getenv("BALLE_INT8"); if (e && *e) { load_int8(e); printf("noyaux int8 : %s\n", e); } }
 #ifdef USE_ACETONE_ENC
     printf("encodeur : code Acetone (ga_forward)\n");
@@ -584,5 +644,15 @@ int main(int argc, char **argv) {
     printf("%d images | octets moy %.1f | %.3f bpp | taux %.1f:1 | PSNR moy %.2f dB | compression %.1f ms | decompression %.1f ms | aller-retour entropique : %s\n",
            n, s_bytes / n, s_bytes / n * 8 / (IMG * IMG), IMG * IMG * 24 / (s_bytes / n * 8), s_psnr / n, s_enc / n, s_dec / n,
            rt_err ? "ERREUR" : "OK");
+    if (PROF) {
+        const char *nom[P_NB] = { "convolutions", "GDN", "bordures / quantification", "codage rANS" };
+        printf("chronometrage par etape (ms par image, %d images)\n  %-28s %12s %14s\n", n, "etape", "compression", "decompression");
+        double tc = 0, td = 0;
+        for (int k = 0; k < P_NB; k++) {
+            printf("  %-28s %12.1f %14.1f\n", nom[k], prof[0][k] / n, prof[1][k] / n);
+            tc += prof[0][k] / n; td += prof[1][k] / n;
+        }
+        printf("  %-28s %12.1f %14.1f   (reste : %.1f / %.1f ms hors etapes mesurees)\n", "total mesure", tc, td, s_enc / n - tc, s_dec / n - td);
+    }
     return rt_err != 0;
 }
