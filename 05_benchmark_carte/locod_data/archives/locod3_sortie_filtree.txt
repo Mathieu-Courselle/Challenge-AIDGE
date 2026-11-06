@@ -1,0 +1,8 @@
+C. int8, convolutions FPGA seul    :   390.4 ms  (conv0+GDN   77.1 ms | conv2/4/6  313.3 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :   256.0 ms  (conv0+GDN   77.5 ms | conv2/4/6  178.6 ms, tuiles CPU  94 / FPGA  70)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.278, symboles differents 8 / 848
+A / Python flottant : ecart max 3.05e-05, symboles differents 0
+D / Python int8     : ecart max 0.00e+00, symboles differents 0
+latents int8 (D) 53x4x4 ecrits dans latents.bin (canaux actifs : voir canaux_latents.json)
+Verification : OK

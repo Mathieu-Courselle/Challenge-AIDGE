@@ -1,0 +1,18 @@
+# locod-cpu 4, diag4.txt de l'image 0 (run de 6 images, 6 novembre 2026, fpga 3.bin)
+A. flottant, tout CPU (= Aidge)    :   377.6 ms
+B. int8, convolutions CPU seul     :   137.4 ms  (conv0+GDN   45.8 ms | conv2/4/6   91.5 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   355.6 ms  (conv0+GDN   43.9 ms | conv2/4/6  311.7 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :   141.2 ms  (conv0+GDN   43.6 ms | conv2/4/6   97.6 ms, tuiles CPU 134 / FPGA  30)
+--- Diagnostic
+coeurs en ligne : 2 | fils : noyaux 2, tuiles CPU 2
+A sur 1 fil : 735.5 ms | B sur 1 fil : 264.0 ms (conv0+GDN 80.6, conv2/4/6 183.4)
+conv2/conv4/conv6 : B 71.3/17.8/2.5 ms | C 212.4/77.4/22.0 ms | D 70.9/24.2/2.5 ms
+C : preparation et copie des tuiles par le CPU 20.4 ms, attente du FPGA 270.3 ms
+B : conv0 23.1 ms, GDN 19.5 ms, quantification 3.3 ms
+duree d'une tuile : CPU 1.10 ms par fil (B) | FPGA 7.46 ms par accelerateur, 4 en parallele (C)
+---
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.222, symboles differents 25 / 848
+Verification : OK
+# Moyennes sur 6 images (resume du lanceur) : A 374.7 | B 137.5 | C 357.0 | D 140.4 (min 133.9, max 142.9) ms
+# PSNR PyTorch / carte (moyenne) : 25.14 / 25.11 dB ; symboles differents 15 a 35 / 3072 ; ecart de controle max 0.308

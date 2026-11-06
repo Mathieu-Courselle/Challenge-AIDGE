@@ -1,0 +1,129 @@
+LOCOD_BIN="/mnt/c/Users/hugop/Downloads/locod-cpu 6" bash lancer_banc.sh 6 locod4
+cp locod_data/planche_locod4.png /mnt/c/Users/hugop/Downloads/planche_6_images_v6.png
+cat locod_data/diag4.txt
+ 
+=== 1/6 choix de 6 images du dataset (PNG 64x64)
+0 GSFC_20171208_Archive_e000607_011.png
+1 PIA21073_013.png
+2 GSFC_20171208_Archive_e000256_009.png
+3 GSFC_20171208_Archive_e001789_018.png
+4 GSFC_20171208_Archive_e000498_001.png
+5 PIA15413_006.png
+ 
+=== 2/6 dossier d'echange (/mnt/c/Users/hugop/balle_carte)
+ 
+=== 3/6 envoi sur la carte (192.168.0.10)
+root@192.168.0.10's password: 
+fpga3.bin                                                                                                                                                              100% 3951KB   2.4MB/s   00:01    
+locod4                                                                                                                                                                 100% 5268KB  14.9MB/s   00:00     
+board_run_locod4.sh                                                                                                                                                    100%  846   413.1KB/s   00:00     
+img4_0.png                                                                                                                                                             100% 5228     2.5MB/s   00:00     
+img4_1.png                                                                                                                                                             100% 7011     3.3MB/s   00:00     
+img4_2.png                                                                                                                                                             100%   13KB   6.3MB/s   00:00    
+img4_3.png                                                                                                                                                             100%   13KB   6.3MB/s   00:00     
+img4_4.png                                                                                                                                                             100%   14KB   4.4MB/s   00:00    
+img4_5.png                                                                                                                                                             100% 8885     4.2MB/s   00:00     
+ 
+=== 4/6 chargement du FPGA et encodage de 6 images sur la carte
+root@192.168.0.10's password: 
+Time taken to load BIN is 69.000000 Milli Seconds
+BIN FILE loaded through FPGA manager successfully
+image 1/6 en cours ...
+=== image 0
+A. flottant, tout CPU (= Aidge)    :   297.7 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.2 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   327.4 ms  (conv0+GDN   24.9 ms | conv2/4/6  302.5 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.6 ms  (conv0+GDN   25.0 ms | conv2/4/6   56.6 ms, tuiles CPU 157 / FPGA   7)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.243, symboles differents 23 / 848
+Verification : OK
+image 2/6 en cours ...
+=== image 1
+A. flottant, tout CPU (= Aidge)    :   294.2 ms
+B. int8, convolutions CPU seul     :    79.2 ms  (conv0+GDN   27.0 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   326.3 ms  (conv0+GDN   24.8 ms | conv2/4/6  301.4 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.3 ms  (conv0+GDN   24.8 ms | conv2/4/6   56.5 ms, tuiles CPU 157 / FPGA   7)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.193, symboles differents 16 / 848
+Verification : OK
+image 3/6 en cours ...
+=== image 2
+A. flottant, tout CPU (= Aidge)    :   293.5 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.1 ms | conv2/4/6   52.2 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   330.8 ms  (conv0+GDN   24.7 ms | conv2/4/6  306.1 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.4 ms  (conv0+GDN   24.7 ms | conv2/4/6   56.7 ms, tuiles CPU 149 / FPGA  15)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.223, symboles differents 34 / 848
+Verification : OK
+image 4/6 en cours ...
+=== image 3
+A. flottant, tout CPU (= Aidge)    :   293.6 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.2 ms | conv2/4/6   52.0 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   333.7 ms  (conv0+GDN   24.8 ms | conv2/4/6  308.9 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    78.9 ms  (conv0+GDN   24.7 ms | conv2/4/6   54.1 ms, tuiles CPU 159 / FPGA   5)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.257, symboles differents 26 / 848
+Verification : OK
+image 5/6 en cours ...
+=== image 4
+A. flottant, tout CPU (= Aidge)    :   293.6 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.1 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   335.8 ms  (conv0+GDN   24.6 ms | conv2/4/6  311.1 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.4 ms  (conv0+GDN   24.9 ms | conv2/4/6   56.5 ms, tuiles CPU 156 / FPGA   8)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.290, symboles differents 34 / 848
+Verification : OK
+image 6/6 en cours ...
+=== image 5
+A. flottant, tout CPU (= Aidge)    :   294.1 ms
+B. int8, convolutions CPU seul     :    79.5 ms  (conv0+GDN   27.3 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   334.0 ms  (conv0+GDN   24.8 ms | conv2/4/6  309.2 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    80.9 ms  (conv0+GDN   24.8 ms | conv2/4/6   56.1 ms, tuiles CPU 158 / FPGA   6)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.341, symboles differents 30 / 848
+Verification : OK
+termine : 6 images
+ 
+=== 5/6 recuperation des resultats
+root@192.168.0.10's password: 
+lat4_all.bin                                                                                                                                                           100%   20KB   2.8MB/s   00:00    
+root@192.168.0.10's password: 
+resultats_locod4.txt                                                                                                                                                   100% 3276   799.8KB/s   00:00    
+root@192.168.0.10's password: 
+diag4.txt                                                                                                                                                              100% 1197   194.8KB/s   00:00    
+ 
+=== 6/6 planche avant / apres
+canaux actifs retrouves : 53 | ecart max carte / PyTorch sur ces canaux : 0.341
+image 0 : PSNR PyTorch 31.60 dB | carte 31.44 dB | symboles differents 23 / 3072
+image 1 : PSNR PyTorch 31.67 dB | carte 31.61 dB | symboles differents 16 / 3072
+image 2 : PSNR PyTorch 22.29 dB | carte 22.27 dB | symboles differents 34 / 3072
+image 3 : PSNR PyTorch 20.42 dB | carte 20.43 dB | symboles differents 26 / 3072
+image 4 : PSNR PyTorch 19.78 dB | carte 19.77 dB | symboles differents 34 / 3072
+image 5 : PSNR PyTorch 25.07 dB | carte 25.02 dB | symboles differents 30 / 3072
+moyenne : PyTorch 25.14 dB | carte 25.09 dB | symboles differents 27.2 / 3072
+planche enregistree : locod_data/planche_locod4.png
+ 
+Temps moyens de l'encodeur sur la carte (6 images) :
+  A. flottant, tout CPU   294.4 ms (min 293.5, max 297.7)
+  B. int8, CPU seul       79.3 ms (min 79.2, max 79.5)
+  C. int8, FPGA seul      331.3 ms (min 326.3, max 335.8)
+  D. int8, FPGA + CPU     80.9 ms (min 78.9, max 81.6)
+ 
+Planche copiee dans Telechargements : planche_locod4.png (diagnostic de la carte : locod_data/diag4.txt)
+A. flottant, tout CPU (= Aidge)    :   297.7 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.2 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   327.4 ms  (conv0+GDN   24.9 ms | conv2/4/6  302.5 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.6 ms  (conv0+GDN   25.0 ms | conv2/4/6   56.6 ms, tuiles CPU 157 / FPGA   7)
+--- Diagnostic
+coeurs en ligne : 2 | fils : noyaux 2, tuiles CPU 2
+A sur 1 fil : 565.3 ms | B sur 1 fil : 145.9 ms (conv0+GDN 41.8, conv2/4/6 104.1)
+conv2/conv4/conv6 : B 40.0/10.5/1.5 ms | C 203.0/77.5/22.0 ms | D 44.8/10.2/1.6 ms
+C : preparation et copie des tuiles par le CPU 34.0 ms, attente du FPGA 247.5 ms
+B : conv0 5.1 ms, GDN 17.1 ms, quantification 4.9 ms
+duree d'une tuile : CPU 0.62 ms par fil (B) | FPGA 7.21 ms par accelerateur, 4 en parallele (C)
+banc FPGA (conv2) : 1 accelerateur seul 4.24 ms par tuile | 4 accelerateurs ensemble 6.95 ms pour 4 tuiles
+---
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.243, symboles differents 23 / 848
+latents int8 (D) 53x4x4 ecrits dans lat4_0.bin (canaux actifs : voir canaux_latents.json)
+Verification : OK

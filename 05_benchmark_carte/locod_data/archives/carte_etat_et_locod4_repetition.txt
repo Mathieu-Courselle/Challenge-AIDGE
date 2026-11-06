@@ -1,0 +1,90 @@
+(venv-cai) petit@Hugo-Peltier:~/Challenge-AIDGE/05_benchmark_carte$ ssh root@192.168.0.10 "top -b -n1 | head -15; free; ps"
+root@192.168.0.10's password: 
+Mem: 55536K used, 452900K free, 316K shrd, 4708K buff, 34956K cached
+CPU:  0.0% usr  4.5% sys  0.0% nic 95.4% idle  0.0% io  0.0% irq  0.0% sirq
+Load average: 0.00 0.00 0.00 1/64 1447
+  PID  PPID USER     STAT   VSZ %VSZ CPU %CPU COMMAND
+ 1446  1445 root     R     2384  0.4   1  4.5 top -b -n1
+  451     1 root     S    14896  2.9   0  0.0 /usr/sbin/tcf-agent -d -L- -l0
+ 1443   417 root     S     7052  1.3   1  0.0 sshd: root@notty
+  417     1 root     S     5692  1.1   0  0.0 sshd: /usr/sbin/sshd [listener] 0 of 10-100 startups
+   78     1 root     S     4528  0.8   1  0.0 /lib/systemd/systemd-udevd -d
+  421     1 rpc      S     3332  0.6   0  0.0 /usr/sbin/rpcbind
+  456     1 root     S     2564  0.5   0  0.0 {start_getty} /bin/sh /bin/start_getty 115200 ttyPS0 vt102
+ 1445  1443 root     S     2564  0.5   0  0.0 sh -c top -b -n1 | head -15; free; ps
+  437     1 root     S     2384  0.4   0  0.0 /sbin/syslogd -n -O /var/log/messages
+  440     1 root     S     2384  0.4   1  0.0 /sbin/klogd -n
+  430     1 root     S     2384  0.4   0  0.0 /usr/sbin/inetd
+              total        used        free      shared  buff/cache   available
+Mem:         508436       14056      452788         316       41592      485012
+Swap:             0           0           0
+  PID USER       VSZ STAT COMMAND
+    1 root      1568 S    init [5]
+    2 root         0 SW   [kthreadd]
+    3 root         0 SW   [pool_workqueue_]
+    4 root         0 IW<  [kworker/R-rcu_g]
+    5 root         0 IW<  [kworker/R-rcu_p]
+    6 root         0 IW<  [kworker/R-slub_]
+   10 root         0 IW   [kworker/u4:0-fl]
+   11 root         0 IW<  [kworker/R-mm_pe]
+   12 root         0 SW   [ksoftirqd/0]
+   13 root         0 IW   [rcu_preempt]
+   14 root         0 SW   [migration/0]
+   15 root         0 SW   [cpuhp/0]
+   16 root         0 SW   [cpuhp/1]
+   17 root         0 SW   [migration/1]
+   18 root         0 SW   [ksoftirqd/1]
+   19 root         0 IW   [kworker/1:0-mm_]
+   21 root         0 SW   [kdevtmpfs]
+   22 root         0 IW<  [kworker/R-inet_]
+   23 root         0 IW   [kworker/u4:1-ev]
+   24 root         0 SW   [oom_reaper]
+   25 root         0 IW<  [kworker/R-write]
+   26 root         0 IW<  [kworker/R-kbloc]
+   27 root         0 IW<  [kworker/R-edac-]
+   28 root         0 SW   [watchdogd]
+   30 root         0 IW<  [kworker/R-rpcio]
+   31 root         0 IW<  [kworker/R-xprti]
+   32 root         0 SW   [kswapd0]
+   33 root         0 IW<  [kworker/R-nfsio]
+   36 root         0 IW   [kworker/1:1-eve]
+   38 root         0 IW<  [kworker/R-ci_ot]
+   39 root         0 IW<  [kworker/u5:0]
+   40 root         0 IW<  [kworker/R-sdhci]
+   41 root         0 SW   [irq/45-mmc0]
+   42 root         0 IW<  [kworker/R-mld]
+   43 root         0 IW<  [kworker/R-ipv6_]
+   44 root         0 IW<  [kworker/R-mmc_c]
+   46 root         0 IW   [kworker/u4:2-ev]
+   47 root         0 IW<  [kworker/1:1H-kb]
+   48 root         0 IW<  [kworker/1:2H]
+   49 root         0 SW   [jbd2/mmcblk0p2-]
+   50 root         0 IW<  [kworker/R-ext4-]
+   78 root      4528 S    /lib/systemd/systemd-udevd -d
+  128 root         0 IW<  [kworker/0:2H-mm]
+  417 root      5692 S    sshd: /usr/sbin/sshd [listener] 0 of 10-100 startups
+  421 rpc       3332 S    /usr/sbin/rpcbind
+  426 rpcuser   2220 S    /usr/sbin/rpc.statd
+  430 root      2384 S    /usr/sbin/inetd
+  437 root      2384 S    /sbin/syslogd -n -O /var/log/messages
+  440 root      2384 S    /sbin/klogd -n
+  451 root     14896 S    /usr/sbin/tcf-agent -d -L- -l0
+  456 root      2564 S    {start_getty} /bin/sh /bin/start_getty 115200 ttyPS0
+  457 root      1720 S    /sbin/getty 38400 tty1
+  471 root      1720 S    /sbin/getty -L 115200 ttyPS0 vt102
+  734 root         0 IW   [kworker/0:2-eve]
+ 1168 root         0 IW   [kworker/0:1-mm_]
+ 1169 root         0 IW<  [kworker/0:1H]
+ 1442 root         0 IW   [kworker/0:0-eve]
+ 1443 root      7052 S    sshd: root@notty
+ 1445 root      2516 R    ps
+(venv-cai) petit@Hugo-Peltier:~/Challenge-AIDGE/05_benchmark_carte$ ssh root@192.168.0.10 "fpgautil -b fpga3.bin; ./locod4 test64.png lat.bin | grep -E '^[A-D]\.'; nice -n -20 ./locod4 test64.png lat.bin | grep -E '^[A-D]\.'"
+root@192.168.0.10's password: 
+Time taken to load BIN is 69.000000 Milli Seconds
+BIN FILE loaded through FPGA manager successfully
+A. flottant, tout CPU (= Aidge)    :   374.2 ms
+B. int8, convolutions CPU seul     :   137.3 ms  (conv0+GDN   45.7 ms | conv2/4/6   91.6 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   356.2 ms  (conv0+GDN   44.5 ms | conv2/4/6  311.8 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :   139.6 ms  (conv0+GDN   44.8 ms | conv2/4/6   94.8 ms, tuiles CPU 134 / FPGA  30)
+sh: line 1: nice: command not found
+(venv-cai) petit@Hugo-Peltier:~/Challenge-AIDGE/05_benchmark_carte$ 
