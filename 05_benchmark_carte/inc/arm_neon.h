@@ -3,3 +3,30 @@ static inline float32x4_t vdupq_n_f32(float x){ float32x4_t r={x,x,x,x}; return 
 static inline float32x4_t vld1q_f32(const float*p){ float32x4_t r; __builtin_memcpy(&r,p,16); return r; }
 static inline void vst1q_f32(float*p,float32x4_t v){ __builtin_memcpy(p,&v,16); }
 static inline float32x4_t vmlaq_n_f32(float32x4_t a,float32x4_t b,float c){ return a+b*c; }
+/* ---- partie entiere (noyau int8) ---- */
+#include <stdint.h>
+#include <string.h>
+typedef int8_t int8x8_t __attribute__((vector_size(8)));
+typedef int16_t int16x4_t __attribute__((vector_size(8)));
+typedef int16_t int16x8_t __attribute__((vector_size(16)));
+typedef int32_t int32x4_t __attribute__((vector_size(16)));
+typedef int32_t int32x2_t __attribute__((vector_size(8)));
+static inline int8x8_t vld1_s8(const int8_t*p){ int8x8_t r; memcpy(&r,p,8); return r; }
+static inline void vst1_s8(int8_t*p,int8x8_t v){ memcpy(p,&v,8); }
+static inline int16x8_t vmovl_s8(int8x8_t a){ return __builtin_convertvector(a,int16x8_t); }
+static inline int16x4_t vget_low_s16(int16x8_t a){ int16x4_t r; memcpy(&r,&a,8); return r; }
+static inline int16x4_t vget_high_s16(int16x8_t a){ int16x4_t r; memcpy(&r,(char*)&a+8,8); return r; }
+#define vmlal_lane_s16(a,b,v,l) ((a) + __builtin_convertvector((b),int32x4_t) * (int32_t)((v)[l]))
+static inline int32x2_t vdup_n_s32(int32_t x){ int32x2_t r={x,x}; return r; }
+static inline int8x8_t vreinterpret_s8_s32(int32x2_t a){ int8x8_t r; memcpy(&r,&a,8); return r; }
+static inline int32x4_t vdupq_n_s32(int32_t x){ int32x4_t r={x,x,x,x}; return r; }
+static inline float32x4_t vcvtq_f32_s32(int32x4_t a){ return __builtin_convertvector(a,float32x4_t); }
+static inline int32x4_t vcvtq_s32_f32(float32x4_t a){ return __builtin_convertvector(a,int32x4_t); }
+static inline float32x4_t vmulq_f32(float32x4_t a,float32x4_t b){ return a*b; }
+static inline float32x4_t vaddq_f32(float32x4_t a,float32x4_t b){ return a+b; }
+static inline float32x4_t vsubq_f32(float32x4_t a,float32x4_t b){ return a-b; }
+static inline int32x4_t vminq_s32(int32x4_t a,int32x4_t b){ int32x4_t r; for(int i=0;i<4;i++) r[i]=a[i]<b[i]?a[i]:b[i]; return r; }
+static inline int32x4_t vmaxq_s32(int32x4_t a,int32x4_t b){ int32x4_t r; for(int i=0;i<4;i++) r[i]=a[i]>b[i]?a[i]:b[i]; return r; }
+static inline int16x4_t vmovn_s32(int32x4_t a){ return __builtin_convertvector(a,int16x4_t); }
+static inline int16x8_t vcombine_s16(int16x4_t a,int16x4_t b){ int16x8_t r; memcpy(&r,&a,8); memcpy((char*)&r+8,&b,8); return r; }
+static inline int8x8_t vmovn_s16(int16x8_t a){ return __builtin_convertvector(a,int8x8_t); }

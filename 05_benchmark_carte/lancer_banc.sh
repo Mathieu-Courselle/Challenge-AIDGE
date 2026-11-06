@@ -11,6 +11,8 @@
 # Reglages (variables d'environnement) :
 #   BOARD_IP   adresse de la carte           (defaut 192.168.0.10)
 #   WIN_STAGE  dossier d'echange cote Windows (defaut /mnt/c/Users/hugop/balle_carte)
+#   DATA       dossier des donnees (defaut board_data) ; INT8=1 active les noyaux int8 avec $DATA/int8.bin
+#   THREADS    fils de calcul de balle sur la carte : 1 (defaut, reference) ou 2 (les deux coeurs). Ex. :  THREADS=2 bash lancer_banc.sh 50
 #
 # Le mot de passe de la carte est demande 3 fois (envoi, lancement, recuperation).
 set -e
@@ -18,6 +20,9 @@ set -o pipefail
 N=${1:-200}
 MODE=${2:-}
 BOARD_IP=${BOARD_IP:-192.168.0.10}
+THREADS=${THREADS:-1}
+DATA=${DATA:-board_data}      # dossier des poids et des images (board_data_qat pour le modele QAT)
+INT8=${INT8:-0}               # 1 = noyaux int8 (il faut $DATA/int8.bin)
 WIN_STAGE=${WIN_STAGE:-/mnt/c/Users/hugop/balle_carte}
 cd "$(dirname "$0")"
 [ "$MODE" = "locod4" ] && exec bash lancer_locod4.sh "$N"   # locod-cpu 4 + fpga 3.bin, plusieurs images, planche avant / apres
@@ -26,16 +31,16 @@ cd "$(dirname "$0")"
 etape() { echo ""; echo "=== $1"; }
 
 etape "1/7 donnees ($N images)"
-if [ -f board_data/weights.bin ] && [ -f board_data/images.bin ] && [ -f board_data/ref.csv ] \
-   && [ "$(wc -c < board_data/images.bin)" -ge $((N * 12288)) ]; then
-  echo "deja prepares dans board_data/ (on les reutilise)"
+if [ -f $DATA/weights.bin ] && [ -f $DATA/images.bin ] && [ -f $DATA/ref.csv ] \
+   && [ "$(wc -c < $DATA/images.bin)" -ge $((N * 12288)) ]; then
+  echo "deja prepares dans $DATA/ (on les reutilise)"
 else
   python3 -c "import torch, compressai" 2>/dev/null || { echo "torch / compressai introuvables : lance d'abord  source ~/venv-cai/bin/activate"; exit 1; }
-  python3 export_for_board.py "$N" 3 board_data
+  python3 export_for_board.py "$N" 3 "$DATA"
 fi
 
 etape "2/7 compilation pour la carte (docker sdk_pynqz2)"
-docker run --rm -v "$PWD":/workdir sdk_pynqz2 bash -c '. /opt/petalinux-sdk/environment-setup-* && $CC -O2 -std=gnu11 balle.c -o balle -lm'
+docker run --rm -v "$PWD":/workdir sdk_pynqz2 bash -c '. /opt/petalinux-sdk/environment-setup-* && $CC -O2 -std=gnu11 -pthread balle.c -o balle -lm'
 file balle
 EXEC="balle"
 CSV_DEMANDES="board.csv recon.bin resultats_banc.txt"
@@ -48,11 +53,18 @@ fi
 
 etape "3/7 envoi sur la carte ($BOARD_IP)"
 mkdir -p "$WIN_STAGE"
-cp $EXEC board_data/weights.bin board_data/images.bin board_data/check.bin "$WIN_STAGE"/
-( cd "$WIN_STAGE" && scp.exe $EXEC weights.bin images.bin check.bin root@"$BOARD_IP":/home/root/ )
+cp $EXEC $DATA/weights.bin $DATA/images.bin $DATA/check.bin "$WIN_STAGE"/
+SEND="$EXEC weights.bin images.bin check.bin"
+ENVINT=""
+if [ "$INT8" = "1" ]; then
+  [ -f "$DATA/int8.bin" ] || { echo "INT8=1 : $DATA/int8.bin introuvable (voir export_int8.py)"; exit 1; }
+  cp "$DATA/int8.bin" "$WIN_STAGE"/
+  SEND="$SEND int8.bin"; ENVINT="BALLE_INT8=int8.bin"
+fi
+( cd "$WIN_STAGE" && scp.exe $SEND root@"$BOARD_IP":/home/root/ )
 
 etape "4/7 lancement sur la carte"
-CMD="cd /home/root && chmod +x $EXEC && ./balle weights.bin images.bin $N board.csv check.bin recon.bin 2>&1 | tee resultats_banc.txt"
+CMD="cd /home/root && chmod +x $EXEC && BALLE_THREADS=$THREADS $ENVINT ./balle weights.bin images.bin $N board.csv check.bin recon.bin 2>&1 | tee resultats_banc.txt"
 [ "$MODE" = "acetone" ] && CMD="$CMD && ./balle_acetone weights.bin images.bin $N acetone.csv check.bin 2>&1 | tee -a resultats_banc.txt"
 # pas de tube cote Windows : sinon la demande de mot de passe et la progression ne s'affichent pas
 # (la sortie est enregistree sur la carte par tee, puis recuperee a l'etape suivante)
@@ -65,10 +77,10 @@ for f in $CSV_DEMANDES; do
 done
 
 etape "6/7 comparaison"
-ARGS="board_data/ref.csv:PC board.csv:Carte_C"
+ARGS="$DATA/ref.csv:PC board.csv:Carte_C"
 [ "$MODE" = "acetone" ] && ARGS="$ARGS acetone.csv:Carte_Acetone"
 python3 compare.py $ARGS | tee comparaison.txt
 etape "7/7 visuel avant / apres compression (images traitees sur la carte)"
-python3 visuel_carte.py 4 board_data/images.bin recon.bin board.csv visuel_carte.png || echo "visuel non genere (matplotlib manquant ?)"
+python3 visuel_carte.py 4 $DATA/images.bin recon.bin board.csv visuel_carte.png || echo "visuel non genere (matplotlib manquant ?)"
 echo ""
 echo "termine : resultats dans comparaison.txt, resultats_banc.txt, board.csv, visuel_carte.png"

@@ -7,13 +7,18 @@
      -DUSE_ACETONE_DEC : le reseau decodeur g_s est remplace par gs_forward() (export Acetone de gs.onnx)
    Le reste (arrondi, codeur rANS, mesures) est inchange : les trois metriques restent comparables.
    -DSTUB_ACETONE : auto test du branchement (ga_forward / gs_forward sont alors ecrits avec le code de ce fichier).
-   Compilation carte : $CC -O2 -std=gnu11 balle.c -o balle -lm   (voir README) */
+   Compilation carte : $CC -O2 -std=gnu11 -pthread balle.c -o balle -lm   (voir README)
+   Noyau int8 (poids du QAT) : variable d'environnement BALLE_INT8=int8.bin (voir 08_affinage/affiner_qat.py et export_int8.py) ;
+   les convolutions de g_a et g_s se font alors en entiers 8 bits NEON, GDN et codage restent en flottant.
+   Fils de calcul : variable d'environnement BALLE_THREADS (defaut 1 = comportement d'origine ; 2 = les deux coeurs de la carte).
+   Les couches sont decoupees par lignes de sortie : le resultat est identique bit a bit quel que soit le nombre de fils. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
 #include <stdint.h>
 #include <time.h>
+#include <pthread.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #else
@@ -39,6 +44,19 @@ static float *readf(FILE *f, size_t n) { float *p = xmalloc(n * 4); if (fread(p,
 static int32_t *readi(FILE *f, size_t n) { int32_t *p = xmalloc(n * 4); if (fread(p, 4, n, f) != n) { fprintf(stderr, "fichier de poids tronque\n"); exit(1); } return p; }
 static double now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1e3 + t.tv_nsec / 1e6; }
 
+/* ---- parallelisme : un fil de plus, travail coupe en deux moities (lignes de sortie ou pixels) ---- */
+static int NT = 1;
+typedef struct { void (*fn)(void *, int, int); void *a; int lo, hi; } pjob_t;
+static void *pj_run(void *p) { pjob_t *j = p; j->fn(j->a, j->lo, j->hi); return NULL; }
+static void par_for(int n, void (*fn)(void *, int, int), void *a) {
+    if (NT < 2 || n < 2) { fn(a, 0, n); return; }
+    pjob_t j = { fn, a, n / 2, n };
+    pthread_t t;
+    if (pthread_create(&t, NULL, pj_run, &j)) { fn(a, 0, n); return; }
+    fn(a, 0, n / 2);
+    pthread_join(t, NULL);
+}
+
 static void load_weights(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "impossible d'ouvrir %s\n", path); exit(1); }
@@ -62,11 +80,12 @@ static void load_weights(const char *path) {
 }
 
 /* ---- convolution 5x5 stride 2 padding 2 (entree NHWC deja entouree de 2 pixels de zeros) ---- */
-static void conv_s2(const float *inp, const layer_t *L, int hin, int win, float *out) {
-    const int cin = L->cin, cout = L->cout, wp = win + 4, oh = hin / 2, ow = win / 2;
+static void conv_s2_rows(const float *inp, const layer_t *L, int hin, int win, float *out, int y0, int y1) {
+    const int cin = L->cin, cout = L->cout, wp = win + 4, ow = win / 2;
+    (void)hin;
     for (int cb = 0; cb < cout; cb += 8) {
         const float32x4_t bz0 = vld1q_f32(L->b + cb), bz1 = vld1q_f32(L->b + cb + 4);
-        for (int y = 0; y < oh; y++)
+        for (int y = y0; y < y1; y++)
         for (int x0 = 0; x0 < ow; x0 += 4) {
             float32x4_t a00 = bz0, a01 = bz1, a10 = bz0, a11 = bz1, a20 = bz0, a21 = bz1, a30 = bz0, a31 = bz1;
             for (int ky = 0; ky < K; ky++) for (int kx = 0; kx < K; kx++) {
@@ -91,14 +110,22 @@ static void conv_s2(const float *inp, const layer_t *L, int hin, int win, float 
     }
 }
 
+typedef struct { const float *inp; const layer_t *L; int hin, win; float *out; } cjob_t;
+static void conv_s2_w(void *a, int lo, int hi) { cjob_t *j = a; conv_s2_rows(j->inp, j->L, j->hin, j->win, j->out, lo, hi); }
+static void conv_s2(const float *inp, const layer_t *L, int hin, int win, float *out) {
+    cjob_t j = { inp, L, hin, win, out };
+    par_for(hin / 2, conv_s2_w, &j);
+}
+
 /* ---- deconvolution 5x5 stride 2 padding 2 output_padding 1 : sortie 2h x 2w ---- */
 /* forme "gather" : un pixel de sortie (oy,ox) recoit les taps ky = oy mod 2 (pas 2), kx = ox mod 2 (pas 2).
    entree NHWC entouree de 1 pixel de zeros. 4 pixels de sortie de meme parite en x par bloc. */
-static void deconv_s2(const float *inp, const layer_t *L, int hin, int win, float *out) {
-    const int cin = L->cin, cout = L->cout, wp = win + 2, oh = 2 * hin, ow = 2 * win;
+static void deconv_s2_rows(const float *inp, const layer_t *L, int hin, int win, float *out, int y0, int y1) {
+    const int cin = L->cin, cout = L->cout, wp = win + 2, ow = 2 * win;
+    (void)hin;
     for (int cb = 0; cb < cout; cb += 8) {
         const float32x4_t bz0 = vld1q_f32(L->b + cb), bz1 = vld1q_f32(L->b + cb + 4);
-        for (int oy = 0; oy < oh; oy++)
+        for (int oy = y0; oy < y1; oy++)
         for (int px = 0; px < 2; px++)
         for (int x0 = 0; x0 < win; x0 += 4) {
             float32x4_t a00 = bz0, a01 = bz1, a10 = bz0, a11 = bz1, a20 = bz0, a21 = bz1, a30 = bz0, a31 = bz1;
@@ -129,11 +156,17 @@ static void deconv_s2(const float *inp, const layer_t *L, int hin, int win, floa
     }
 }
 
+static void deconv_s2_w(void *a, int lo, int hi) { cjob_t *j = a; deconv_s2_rows(j->inp, j->L, j->hin, j->win, j->out, lo, hi); }
+static void deconv_s2(const float *inp, const layer_t *L, int hin, int win, float *out) {
+    cjob_t j = { inp, L, hin, win, out };
+    par_for(2 * hin, deconv_s2_w, &j);
+}
+
 /* ---- GDN (inverse=0) / IGDN (inverse=1), sur place, NHWC, C = N canaux ---- */
-static void gdn(float *x, const gdn_t *g, int npix, int inverse) {
+static void gdn_rows(float *x, const gdn_t *g, int inverse, int p0, int p1) {
     const int C = g->c;
     float x2[256];
-    for (int p = 0; p < npix; p++) {
+    for (int p = p0; p < p1; p++) {
         float *px = x + (size_t)p * C;
         for (int i = 0; i < C; i++) x2[i] = px[i] * px[i];
         for (int cb = 0; cb < C; cb += 16) {
@@ -153,6 +186,13 @@ static void gdn(float *x, const gdn_t *g, int npix, int inverse) {
             }
         }
     }
+}
+
+typedef struct { float *x; const gdn_t *g; int inverse; } gjob_t;
+static void gdn_w(void *a, int lo, int hi) { gjob_t *j = a; gdn_rows(j->x, j->g, j->inverse, lo, hi); }
+static void gdn(float *x, const gdn_t *g, int npix, int inverse) {
+    gjob_t j = { x, g, inverse };
+    par_for(npix, gdn_w, &j);
 }
 
 static void pad_copy(const float *src, int h, int w, int c, int p, float *dst) {
@@ -219,6 +259,138 @@ extern void ga_forward(const float *entree, float **sortie);   /* 3x64x64 (CHW, 
 extern void gs_forward(const float *entree, float **sortie);   /* M x4x4 (CHW) -> 3x64x64 (CHW) */
 #endif
 
+/* ---- chemin int8 : poids et entrees 8 bits (QAT), accumulation 32 bits, GDN en flottant ----
+   Calcul identique a la "fausse quantification" de affiner_qat.py :
+   sortie = biais + (somme entree_int8 * poids_int8) * (echelle_entree * echelle_poids[canal]) */
+typedef struct { int8_t *w; float *sc; float inv; int cin, cinp, cout; } qlayer_t;
+static qlayer_t ql[8];
+static int Q8 = 0;
+static int8_t *pad0q, *p1q, *p2q, *p3q, *q0q, *q1q, *q2q, *q3q;
+
+static void load_int8(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) { fprintf(stderr, "impossible d'ouvrir %s\n", path); exit(1); }
+    char mg[4]; int32_t n;
+    if (fread(mg, 1, 4, f) != 4 || memcmp(mg, "QI8A", 4) || fread(&n, 4, 1, f) != 1 || n != 8) { fprintf(stderr, "fichier int8 invalide\n"); exit(1); }
+    for (int i = 0; i < 8; i++) {
+        int32_t h[3];
+        if (fread(h, 4, 3, f) != 3 || fread(&ql[i].inv, 4, 1, f) != 1) { fprintf(stderr, "fichier int8 tronque\n"); exit(1); }
+        const layer_t *L = i < 4 ? &ga[i] : &gs[i - 4];
+        if (h[0] != L->cin || h[2] != L->cout || h[1] % 4 || h[1] < h[0]) { fprintf(stderr, "couche %d : dimensions int8 incoherentes avec weights.bin\n", i); exit(1); }
+        ql[i].cin = h[0]; ql[i].cinp = h[1]; ql[i].cout = h[2];
+        ql[i].sc = readf(f, h[2]);
+        size_t nw = (size_t)K * K * h[1] * h[2];
+        ql[i].w = xmalloc(nw);
+        if (fread(ql[i].w, 1, nw, f) != nw) { fprintf(stderr, "fichier int8 tronque\n"); exit(1); }
+    }
+    fclose(f);
+    pad0q = xmalloc((size_t)68 * 68 * 4);
+    p1q = xmalloc((size_t)36 * 36 * N); p2q = xmalloc((size_t)20 * 20 * N); p3q = xmalloc((size_t)12 * 12 * N);
+    q0q = xmalloc((size_t)6 * 6 * M);
+    q1q = xmalloc((size_t)10 * 10 * N); q2q = xmalloc((size_t)18 * 18 * N); q3q = xmalloc((size_t)34 * 34 * N);
+    Q8 = 1;
+}
+
+/* ces fonctions sont des macros : les accumulateurs restent dans des registres NEON */
+#define LD4(p) ({ int32_t v_; memcpy(&v_, (p), 4); vget_low_s16(vmovl_s8(vreinterpret_s8_s32(vdup_n_s32(v_)))); })
+#define QMAC(L) \
+    a00 = vmlal_lane_s16(a00, wl##L, x0, L); a01 = vmlal_lane_s16(a01, wh##L, x0, L); \
+    a10 = vmlal_lane_s16(a10, wl##L, x1, L); a11 = vmlal_lane_s16(a11, wh##L, x1, L); \
+    a20 = vmlal_lane_s16(a20, wl##L, x2, L); a21 = vmlal_lane_s16(a21, wh##L, x2, L); \
+    a30 = vmlal_lane_s16(a30, wl##L, x3, L); a31 = vmlal_lane_s16(a31, wh##L, x3, L);
+#define QGROUP(w_, i0_, i1_, i2_, i3_, ci_, cout_) do { \
+    const int8_t *wq_ = (w_) + (size_t)(ci_) * (cout_); \
+    int16x8_t t0 = vmovl_s8(vld1_s8(wq_)), t1 = vmovl_s8(vld1_s8(wq_ + (cout_))), \
+              t2 = vmovl_s8(vld1_s8(wq_ + 2 * (cout_))), t3 = vmovl_s8(vld1_s8(wq_ + 3 * (cout_))); \
+    int16x4_t wl0 = vget_low_s16(t0), wh0 = vget_high_s16(t0), wl1 = vget_low_s16(t1), wh1 = vget_high_s16(t1), \
+              wl2 = vget_low_s16(t2), wh2 = vget_high_s16(t2), wl3 = vget_low_s16(t3), wh3 = vget_high_s16(t3); \
+    int16x4_t x0 = LD4((i0_) + (ci_)), x1 = LD4((i1_) + (ci_)), x2 = LD4((i2_) + (ci_)), x3 = LD4((i3_) + (ci_)); \
+    QMAC(0) QMAC(1) QMAC(2) QMAC(3) } while (0)
+#define QSTORE(o_, A0, A1) do { \
+    vst1q_f32((o_), vaddq_f32(bz0, vmulq_f32(vcvtq_f32_s32(A0), sc0))); \
+    vst1q_f32((o_) + 4, vaddq_f32(bz1, vmulq_f32(vcvtq_f32_s32(A1), sc1))); } while (0)
+#define QZERO int32x4_t a00 = vdupq_n_s32(0), a01 = a00, a10 = a00, a11 = a00, a20 = a00, a21 = a00, a30 = a00, a31 = a00
+
+typedef struct { const int8_t *inp; const layer_t *L; const qlayer_t *Q; int hin, win; float *out; } qjob_t;
+
+static void convq_rows(const qjob_t *J, int y0, int y1) {
+    const layer_t *L = J->L; const qlayer_t *Q = J->Q;
+    const int cinp = Q->cinp, cout = Q->cout, wp = J->win + 4, ow = J->win / 2;
+    for (int cb = 0; cb < cout; cb += 8) {
+        const float32x4_t bz0 = vld1q_f32(L->b + cb), bz1 = vld1q_f32(L->b + cb + 4),
+                          sc0 = vld1q_f32(Q->sc + cb), sc1 = vld1q_f32(Q->sc + cb + 4);
+        for (int y = y0; y < y1; y++)
+        for (int x0p = 0; x0p < ow; x0p += 4) {
+            QZERO;
+            for (int ky = 0; ky < K; ky++) for (int kx = 0; kx < K; kx++) {
+                const int8_t *w = Q->w + (size_t)(ky * K + kx) * cinp * cout + cb;
+                const int8_t *i0 = J->inp + (size_t)((2 * y + ky) * wp + 2 * x0p + kx) * cinp;
+                const int8_t *i1 = i0 + 2 * cinp, *i2 = i1 + 2 * cinp, *i3 = i2 + 2 * cinp;
+                for (int ci = 0; ci < cinp; ci += 4) QGROUP(w, i0, i1, i2, i3, ci, cout);
+            }
+            float *o = J->out + (size_t)(y * ow + x0p) * cout + cb;
+            QSTORE(o, a00, a01); o += cout; QSTORE(o, a10, a11); o += cout;
+            QSTORE(o, a20, a21); o += cout; QSTORE(o, a30, a31);
+        }
+    }
+}
+static void convq_w(void *a, int lo, int hi) { convq_rows((const qjob_t *)a, lo, hi); }
+static void convq(const int8_t *inp, const layer_t *L, const qlayer_t *Q, int hin, int win, float *out) {
+    qjob_t j = { inp, L, Q, hin, win, out };
+    par_for(hin / 2, convq_w, &j);
+}
+
+static void deconvq_rows(const qjob_t *J, int y0, int y1) {
+    const layer_t *L = J->L; const qlayer_t *Q = J->Q;
+    const int cin = Q->cinp, cout = Q->cout, wp = J->win + 2, ow = 2 * J->win;
+    for (int cb = 0; cb < cout; cb += 8) {
+        const float32x4_t bz0 = vld1q_f32(L->b + cb), bz1 = vld1q_f32(L->b + cb + 4),
+                          sc0 = vld1q_f32(Q->sc + cb), sc1 = vld1q_f32(Q->sc + cb + 4);
+        for (int oy = y0; oy < y1; oy++)
+        for (int px = 0; px < 2; px++)
+        for (int x0p = 0; x0p < J->win; x0p += 4) {
+            QZERO;
+            for (int ky = oy & 1; ky < K; ky += 2) {
+                const int iy = (oy + 2 - ky) / 2;
+                for (int kx = px; kx < K; kx += 2) {
+                    const int sx = (px + 2 - kx) / 2;
+                    const int8_t *w = Q->w + (size_t)(ky * K + kx) * cin * cout + cb;
+                    const int8_t *i0 = J->inp + (size_t)((iy + 1) * wp + (x0p + sx + 1)) * cin;
+                    const int8_t *i1 = i0 + cin, *i2 = i1 + cin, *i3 = i2 + cin;
+                    for (int ci = 0; ci < cin; ci += 4) QGROUP(w, i0, i1, i2, i3, ci, cout);
+                }
+            }
+            float *o = J->out + (size_t)(oy * ow + px + 2 * x0p) * cout + cb;
+            const size_t d = (size_t)2 * cout;
+            QSTORE(o, a00, a01); o += d; QSTORE(o, a10, a11); o += d;
+            QSTORE(o, a20, a21); o += d; QSTORE(o, a30, a31);
+        }
+    }
+}
+static void deconvq_w(void *a, int lo, int hi) { deconvq_rows((const qjob_t *)a, lo, hi); }
+static void deconvq(const int8_t *inp, const layer_t *L, const qlayer_t *Q, int hin, int win, float *out) {
+    qjob_t j = { inp, L, Q, hin, win, out };
+    par_for(2 * hin, deconvq_w, &j);
+}
+
+/* quantification int8 (arrondi au plus proche, egalite vers le pair, comme torch.round) + bordure de zeros */
+static void pad_quant(const float *src, int h, int w, int c, int p, int8_t *dst, float inv) {
+    const int wp = w + 2 * p;
+    const float32x4_t vinv = vdupq_n_f32(inv), magic = vdupq_n_f32(12582912.0f);
+    const int32x4_t hi = vdupq_n_s32(127), lo = vdupq_n_s32(-127);
+    memset(dst, 0, (size_t)(h + 2 * p) * wp * c);
+    for (int y = 0; y < h; y++) {
+        const float *s = src + (size_t)y * w * c;
+        int8_t *d = dst + ((size_t)(y + p) * wp + p) * c;
+        for (int k = 0; k < w * c; k += 8) {
+            int32x4_t i0 = vmaxq_s32(vminq_s32(vcvtq_s32_f32(vsubq_f32(vaddq_f32(vmulq_f32(vld1q_f32(s + k), vinv), magic), magic)), hi), lo);
+            int32x4_t i1 = vmaxq_s32(vminq_s32(vcvtq_s32_f32(vsubq_f32(vaddq_f32(vmulq_f32(vld1q_f32(s + k + 4), vinv), magic), magic)), hi), lo);
+            vst1_s8(d + k, vmovn_s16(vcombine_s16(vmovn_s32(i0), vmovn_s32(i1))));
+        }
+    }
+}
+static int8_t q8(float v, float inv) { long r = lrintf(v * inv); return (int8_t)(r > 127 ? 127 : (r < -127 ? -127 : r)); }
+
 /* ---- buffers de travail ---- */
 static float *pad0, *a1, *p1, *a2, *p2, *a3, *p3, *yq;
 static float *q0, *d1, *q1, *d2, *q2, *d3, *q3, *xhat;
@@ -276,6 +448,18 @@ static int encode_image(const uint8_t *img, uint8_t *out, int32_t *sym) {
     for (int c = 0; c < M; c++) for (int p = 0; p < 16; p++)
         sym[c * 16 + p] = (int32_t)nearbyintf(yo[c * 16 + p] - medians[c]);
 #else
+    if (Q8) {
+        memset(pad0q, 0, (size_t)68 * 68 * 4);
+        for (int y = 0; y < IMG; y++) for (int x = 0; x < IMG; x++) for (int c = 0; c < 3; c++)
+            pad0q[((size_t)(y + 2) * 68 + x + 2) * 4 + c] = q8(img[((size_t)y * IMG + x) * 3 + c] / 255.0f, ql[0].inv);
+        convq(pad0q, &ga[0], &ql[0], 64, 64, a1); gdn(a1, &gda[0], 32 * 32, 0); pad_quant(a1, 32, 32, N, 2, p1q, ql[1].inv);
+        convq(p1q, &ga[1], &ql[1], 32, 32, a2);   gdn(a2, &gda[1], 16 * 16, 0); pad_quant(a2, 16, 16, N, 2, p2q, ql[2].inv);
+        convq(p2q, &ga[2], &ql[2], 16, 16, a3);   gdn(a3, &gda[2], 8 * 8, 0);   pad_quant(a3, 8, 8, N, 2, p3q, ql[3].inv);
+        convq(p3q, &ga[3], &ql[3], 8, 8, yq);
+        for (int c = 0; c < M; c++) for (int p = 0; p < 16; p++)
+            sym[c * 16 + p] = (int32_t)nearbyintf(yq[(size_t)p * M + c] - medians[c]);
+        return entropy_encode(sym, out, 1 << 16);
+    }
     memset(pad0, 0, (size_t)68 * 68 * 3 * 4);
     for (int y = 0; y < IMG; y++) for (int x = 0; x < IMG; x++) for (int c = 0; c < 3; c++)
         pad0[((size_t)(y + 2) * 68 + x + 2) * 3 + c] = img[((size_t)y * IMG + x) * 3 + c] / 255.0f;
@@ -299,6 +483,16 @@ static void decode_image(const uint8_t *buf, int32_t *sym) {
     gs_forward(yin, &xo);
     for (int p = 0; p < IMG * IMG; p++) for (int c = 0; c < 3; c++) xhat[(size_t)p * 8 + c] = xo[(size_t)c * IMG * IMG + p];
 #else
+    if (Q8) {
+        memset(q0q, 0, (size_t)6 * 6 * M);
+        for (int p = 0; p < 16; p++) for (int c = 0; c < M; c++)
+            q0q[((size_t)((p / 4) + 1) * 6 + (p % 4) + 1) * M + c] = q8((float)sym[c * 16 + p] + medians[c], ql[4].inv);
+        deconvq(q0q, &gs[0], &ql[4], 4, 4, d1);   gdn(d1, &gds[0], 8 * 8, 1);   pad_quant(d1, 8, 8, N, 1, q1q, ql[5].inv);
+        deconvq(q1q, &gs[1], &ql[5], 8, 8, d2);   gdn(d2, &gds[1], 16 * 16, 1); pad_quant(d2, 16, 16, N, 1, q2q, ql[6].inv);
+        deconvq(q2q, &gs[2], &ql[6], 16, 16, d3); gdn(d3, &gds[2], 32 * 32, 1); pad_quant(d3, 32, 32, N, 1, q3q, ql[7].inv);
+        deconvq(q3q, &gs[3], &ql[7], 32, 32, xhat);
+        return;
+    }
     memset(q0, 0, (size_t)6 * 6 * M * 4);
     for (int p = 0; p < 16; p++) for (int c = 0; c < M; c++)
         q0[((size_t)((p / 4) + 1) * 6 + (p % 4) + 1) * M + c] = (float)sym[c * 16 + p] + medians[c];
@@ -311,7 +505,10 @@ static void decode_image(const uint8_t *buf, int32_t *sym) {
 
 int main(int argc, char **argv) {
     if (argc < 5) { fprintf(stderr, "usage: %s weights.bin images.bin N sortie.csv [check.bin|-] [recon.bin]\n", argv[0]); return 1; }
+    { const char *e = getenv("BALLE_THREADS"); NT = e ? atoi(e) : 1; if (NT < 1) NT = 1; if (NT > 2) NT = 2; }
     load_weights(argv[1]); alloc_buffers();
+    printf("fils de calcul : %d\n", NT);
+    { const char *e = getenv("BALLE_INT8"); if (e && *e) { load_int8(e); printf("noyaux int8 : %s\n", e); } }
 #ifdef USE_ACETONE_ENC
     printf("encodeur : code Acetone (ga_forward)\n");
 #else

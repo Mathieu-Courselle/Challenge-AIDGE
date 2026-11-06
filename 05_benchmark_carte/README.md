@@ -41,7 +41,7 @@ source ~/venv-cai/bin/activate
 python export_for_board.py 200 3 board_data
 
 # 2. Compiler pour la carte
-docker run --rm -v $PWD:/workdir sdk_pynqz2 bash -c '. /opt/petalinux-sdk/environment-setup-* && $CC -O2 -std=gnu11 balle.c -o balle -lm'
+docker run --rm -v $PWD:/workdir sdk_pynqz2 bash -c '. /opt/petalinux-sdk/environment-setup-* && $CC -O2 -std=gnu11 -pthread balle.c -o balle -lm'
 file balle
 
 # 3. Envoyer sur la carte (scp.exe : WSL2 n'atteint pas toujours la carte directement)
@@ -131,3 +131,18 @@ Le nouveau `locod-cpu` lit une image PNG/PPM 64x64 et écrit les latents ; le bi
 encodage chronométré de chaque image sur la carte, récupération, comparaison (`compare_locod.py`). Résultats dans `locod_data/`.
 Attention : avec le design actuel (accélérateur conv0), une image dure environ 2 min : commencer par 3 images.
 Piège : les noms de fichiers contenant des espaces cassent `fpgautil` (« fpga 2.bin » -> « fpga » et « 2.bin ») : le script les renomme.
+
+## Optimiser notre propre code (`balle.c`) sans l'équipe
+
+`balle.c` est notre implémentation complète (encodeur, rANS, décodeur) : on peut la recompiler et l'accélérer seul.
+- **Deux cœurs** (fait, à mesurer sur la carte) : `BALLE_THREADS=2` coupe chaque couche en deux moitiés de lignes de sortie. Le résultat est identique bit à bit à la version à un fil (vérifié sur PC : octets, PSNR et symboles identiques, 0 écart avec la référence numpy). Lancer : `THREADS=2 bash lancer_banc.sh 50` puis comparer avec `bash lancer_banc.sh 50` (référence : 922,7 ms de compression, 861,8 ms de décompression sur 200 images).
+- **Deux cœurs, mesuré sur la carte (50 images)** : compression 907,1 -> 439,3 ms (x2,06), décompression 863,0 -> 425,4 ms (x2,03) ; octets (163,3 en moyenne) et PSNR (30,51 dB) identiques.
+- **Noyau int8 NEON** (`BALLE_INT8=int8.bin`) avec les poids du QAT : convolutions et déconvolutions de g_a **et** g_s en entiers 8 bits (`vmlal_lane_s16`, accumulation 32 bits), GDN et codage rANS en flottant ; même calcul que la fausse quantification de `affiner_qat.py`. Testé sur PC (`test_balle_int8.py`, modèle aléatoire) : 0 symbole différent de la référence numpy sur l'encodeur, décodeur identique couche par couche (erreur relative 1e-7). Pas encore mesuré sur la carte.
+
+```bash
+cd ~/Challenge-AIDGE/05_benchmark_carte && source ~/venv-cai/bin/activate
+QAT_PTH=../08_affinage/qat_q3.pth python3 export_for_board.py 50 3 board_data_qat     # GDN, biais, tables du codeur entropique du modèle QAT
+python3 export_int8.py ../08_affinage/qat_q3_int8.npz board_data_qat/int8.bin          # poids int8 et échelles
+DATA=board_data_qat INT8=1 THREADS=2 bash lancer_banc.sh 50
+```
+`ref.csv` (colonne « PC ») est calculé avec le modèle QAT en flottant ; le PSNR de la carte (int8) doit être proche de 29,4 dB (flottant d'origine : 30,44 dB).

@@ -5,6 +5,7 @@ Produit dans le dossier de sortie :
   ref.csv      resultats PyTorch/CompressAI sur le PC (octets, PSNR, temps) pour chaque image
   check.bin    symboles + image reconstruite de l'image 0 (verification du code C)
 Usage : python export_for_board.py [N=200] [qualite=3] [dossier_sortie=board_data]
+Poids du QAT : QAT_PTH=../08_affinage/qat_q3.pth python export_for_board.py 200 3 board_data_qat   (puis export_int8.py)
 """
 import sys, os, glob, random, math, time
 import numpy as np, torch, torch.nn as nn
@@ -20,7 +21,17 @@ OUT = sys.argv[3] if len(sys.argv) > 3 else "board_data"
 DATASET = "/mnt/c/Users/hugop/Downloads/DataSet/DataSet/test"   # <- a adapter
 os.makedirs(OUT, exist_ok=True)
 
-net = bmshj2018_factorized(quality=Q, pretrained=True).eval()
+net = bmshj2018_factorized(quality=Q, pretrained=True)
+QAT_PTH = os.environ.get("QAT_PTH")          # poids de 08_affinage/affiner_qat.py (qat_q3.pth) : GDN, biais et tables du codeur entropique du modele QAT
+if QAT_PTH:
+    sd = torch.load(QAT_PTH, map_location="cpu")
+    for k, v in sd.items():                  # les tables du codeur entropique changent de taille apres un entrainement
+        if k.endswith(("_quantized_cdf", "_offset", "_cdf_length")):
+            parent, nom = k.rsplit(".", 1)
+            setattr(net.get_submodule(parent), nom, v)
+    net.load_state_dict(sd)
+    print("poids QAT charges depuis", QAT_PTH)
+net = net.eval()
 net.update(force=True)
 eb = net.entropy_bottleneck
 np32 = lambda t: t.detach().cpu().numpy().astype(np.float32)

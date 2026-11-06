@@ -9,7 +9,7 @@ moyenne : PyTorch 25.14 dB | carte 25.09 dB | symboles differents 27.2 / 3072
 planche enregistree : locod_data/planche_locod4.png
 
 Temps moyens de l'encodeur sur la carte (6 images) :
-  A. flottant, tout CPU   294.4 ms (min 293.5, max 297.7)
-  B. int8, CPU seul       79.3 ms (min 79.2, max 79.5)
-  C. int8, FPGA seul      331.3 ms (min 326.3, max 335.8)
-  D. int8, FPGA + CPU     80.9 ms (min 78.9, max 81.6)
+  A. flottant, tout CPU   294.0 ms (min 293.1, max 296.9)
+  B. int8, CPU seul       80.8 ms (min 79.7, max 84.8)
+  C. int8, FPGA seul      109.0 ms (min 108.8, max 109.3)
+  D. int8, FPGA + CPU     74.2 ms (min 72.5, max 76.2)

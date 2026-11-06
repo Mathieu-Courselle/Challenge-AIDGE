@@ -1,0 +1,3 @@
+/mnt/c/Users/hugop/Downloads/DataSet/DataSet/test/GSFC_20171208_Archive_e000607_011.png
+/mnt/c/Users/hugop/Downloads/DataSet/DataSet/test/PIA21073_013.png
+/mnt/c/Users/hugop/Downloads/DataSet/DataSet/test/GSFC_20171208_Archive_e000256_009.png
