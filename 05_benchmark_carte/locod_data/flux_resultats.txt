@@ -1,0 +1,12 @@
+flux de 20 images : 1106.7 ms au total, 55.3 ms par image (tuiles conv2 CPU 760 / FPGA 1800, PART_CPU dynamique)
+latents (20 x 53x4x4 float32) ecrits dans latents_flux.bin
+flux de 20 images : 1114.9 ms au total, 55.7 ms par image (tuiles conv2 CPU 732 / FPGA 1828, PART_CPU dynamique)
+latents (20 x 53x4x4 float32) ecrits dans latents_flux.bin
+flux de 20 images : 1191.0 ms au total, 59.5 ms par image (tuiles conv2 CPU 1136 / FPGA 1424, PART_CPU 0.35)
+latents (20 x 53x4x4 float32) ecrits dans latents_flux.bin
+flux de 20 images : 1183.7 ms au total, 59.2 ms par image (tuiles conv2 CPU 1152 / FPGA 1408, PART_CPU 0.35)
+latents (20 x 53x4x4 float32) ecrits dans latents_flux.bin
+flux de 20 images : 1458.5 ms au total, 72.9 ms par image (tuiles conv2 CPU 2560 / FPGA 0, PART_CPU 35)
+latents (20 x 53x4x4 float32) ecrits dans latents_flux.bin
+flux de 20 images : 1477.3 ms au total, 73.9 ms par image (tuiles conv2 CPU 2560 / FPGA 0, PART_CPU 35)
+latents (20 x 53x4x4 float32) ecrits dans latents_flux.bin

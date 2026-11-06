@@ -54,7 +54,8 @@ def psnr(a, b):
     return 99.0 if m == 0 else 10 * math.log10(1.0 / m)
 
 
-fig, ax = plt.subplots(N, 3, figsize=(8.6, 2.9 * N), dpi=120)
+R = min(N, 6)      # la planche ne montre que les 6 premieres images ; le PSNR est calcule sur toutes
+fig, ax = plt.subplots(R, 3, figsize=(8.6, 2.9 * R), dpi=120)
 ax = np.atleast_2d(ax)
 tot = []
 for k in range(N):
@@ -67,8 +68,8 @@ for k in range(N):
     p_ref, p_car = psnr(rec_ref, xs[k]), psnr(rec_car, xs[k])
     tot.append((p_ref, p_car, nd))
     print("image %d : PSNR PyTorch %.2f dB | carte %.2f dB | symboles differents %d / 3072" % (k, p_ref, p_car, nd))
-    for a, im, t in zip(ax[k], (xs[k], rec_ref, rec_car),
-                        ("Original", "PyTorch flottant : %.2f dB" % p_ref, "Carte (int8, CPU+FPGA) : %.2f dB" % p_car)):
+    for a, im, t in (zip(ax[k], (xs[k], rec_ref, rec_car),
+                        ("Original", "PyTorch flottant : %.2f dB" % p_ref, "Carte (int8, CPU+FPGA) : %.2f dB" % p_car)) if k < R else []):
         a.imshow(im[0].permute(1, 2, 0).numpy(), interpolation="nearest"); a.axis("off")
         a.set_title(t if k == 0 or t != "Original" else "Original", fontsize=8)
         if k > 0 and t != "Original":

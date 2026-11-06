@@ -1,0 +1,23 @@
+canaux actifs retrouves : 53 | ecart max carte / PyTorch sur ces canaux : 0.399
+image 0 : PSNR PyTorch 31.60 dB | carte 31.44 dB | symboles differents 23 / 3072
+image 1 : PSNR PyTorch 31.67 dB | carte 31.61 dB | symboles differents 16 / 3072
+image 2 : PSNR PyTorch 22.29 dB | carte 22.27 dB | symboles differents 34 / 3072
+image 3 : PSNR PyTorch 20.42 dB | carte 20.43 dB | symboles differents 26 / 3072
+image 4 : PSNR PyTorch 19.78 dB | carte 19.77 dB | symboles differents 34 / 3072
+image 5 : PSNR PyTorch 25.07 dB | carte 25.02 dB | symboles differents 30 / 3072
+image 6 : PSNR PyTorch 26.55 dB | carte 26.57 dB | symboles differents 32 / 3072
+image 7 : PSNR PyTorch 30.84 dB | carte 30.84 dB | symboles differents 15 / 3072
+image 8 : PSNR PyTorch 35.86 dB | carte 35.85 dB | symboles differents 4 / 3072
+image 9 : PSNR PyTorch 39.14 dB | carte 39.55 dB | symboles differents 8 / 3072
+image 10 : PSNR PyTorch 18.31 dB | carte 18.29 dB | symboles differents 33 / 3072
+image 11 : PSNR PyTorch 33.52 dB | carte 33.53 dB | symboles differents 7 / 3072
+image 12 : PSNR PyTorch 33.40 dB | carte 33.44 dB | symboles differents 13 / 3072
+image 13 : PSNR PyTorch 26.63 dB | carte 26.62 dB | symboles differents 30 / 3072
+image 14 : PSNR PyTorch 28.82 dB | carte 28.77 dB | symboles differents 25 / 3072
+image 15 : PSNR PyTorch 37.19 dB | carte 37.13 dB | symboles differents 6 / 3072
+image 16 : PSNR PyTorch 32.15 dB | carte 32.18 dB | symboles differents 10 / 3072
+image 17 : PSNR PyTorch 27.44 dB | carte 27.47 dB | symboles differents 26 / 3072
+image 18 : PSNR PyTorch 32.30 dB | carte 32.26 dB | symboles differents 18 / 3072
+image 19 : PSNR PyTorch 35.74 dB | carte 35.35 dB | symboles differents 16 / 3072
+moyenne : PyTorch 29.44 dB | carte 29.42 dB | symboles differents 20.3 / 3072
+planche enregistree : locod_data/planche_flux.png

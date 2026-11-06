@@ -1,0 +1,22 @@
+A. flottant, tout CPU (= Aidge)    :   296.8 ms
+B. int8, convolutions CPU seul     :    72.5 ms  (conv0+GDN   21.0 ms | conv2/4/6   51.5 ms, tuiles CPU 164 / FPGA   0)
+C. int8, conv2 sur FPGA seul       :   101.4 ms  (conv0+GDN   20.1 ms | conv2/4/6   81.3 ms, tuiles CPU  36 / FPGA 128)
+D. int8, conv2 sur FPGA + CPU      :    60.2 ms  (conv0+GDN   20.1 ms | conv2/4/6   40.2 ms, tuiles CPU 116 / FPGA  48)
+E. int8, flux, FPGA en continu     :    55.9 ms par image (16 images a la chaine, tuiles conv2 CPU 588 / FPGA 1460, PART_CPU dynamique)
+E : resultats identiques a D pour les 16 images : OUI
+--- Diagnostic
+coeurs en ligne : 2 | fils : noyaux 2, tuiles CPU 2
+A sur 1 fil : 559.3 ms | B sur 1 fil : 141.0 ms (conv0+GDN 36.5, conv2/4/6 104.5)
+conv2/conv4/conv6 : B 39.7/10.2/1.5 ms | C 69.6/10.1/1.6 ms | D 28.4/10.1/1.6 ms
+C : preparation et copie des tuiles par le CPU 1.4 ms, attente du FPGA 63.5 ms
+B : conv0 5.3 ms, GDN + quantification 15.7 ms (GDN exact du mode A : 17.7 ms)
+GDN rapide (B, fil 0, 3 couches) : copie + carres 2.4 ms | sommes creuses + 1/sqrt + quantification 11.9 ms | rangement HWC 0.2 ms
+GDN + quantification, couche 1 : version rapide (1/sqrt NEON) 10.55 ms | version exacte 29.46 ms -> rapide retenue
+duree d'une tache de 64 canaux : CPU 2.44 ms par fil (B) | FPGA 4.31 ms par accelerateur, 2 en parallele (C)
+chargement des poids de conv2 dans le FPGA (une fois) : 34.1 ms
+banc FPGA (conv2, tache de 64 canaux) : 1 accelerateur seul 3.82 ms | 2 accelerateurs ensemble 4.46 ms pour 2 taches
+---
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.243, symboles differents 23 / 848
+latents int8 (D) 53x4x4 ecrits dans latents.bin (canaux actifs : voir canaux_latents.json)
+Verification : OK

@@ -18,3 +18,11 @@ Aucune option de ligne de commande dans les binaires 4 et 5 (pas de choix d'une 
 ## Version 8 (avec `fpga 4.bin`, mesurée le 6 novembre 2026)
 
 Désassemblage identique à la version 7 pour les instructions de calcul (`vmull.s8` 200, `vmla.i32` 259, `vmlal.s16` 40, `vpadal.s16` 8, `vmlal.s8` 8) ; `vrsqrte.f32` 4 et `vsqrt.f32` 2. Le gain vient donc de la réorganisation du code, pas de nouvelles instructions. Nouveaux libellés : `GDN rapide ... copie + carres | sommes creuses + 1/sqrt + quantification | rangement HWC`, `choisir_gdn_quant`, `t_prep_fpga`, `t_attente_fpga`.
+
+## Version 9 (avec `fpga 5.bin`, 6 novembre 2026)
+
+Mêmes instructions NEON de calcul que les versions 7 et 8 (`vmull.s8` 200, `vmla.i32` 259). `fpga 5.bin` est identique octet pour octet à `fpga 4.bin`. Nouveauté : l'option `--flux img1.png img2.png ...` (images enchaînées, FPGA en continu), qui écrit `latents_flux.bin`, affiche « flux de N images : X ms au total, Y ms par image (tuiles conv2 CPU / FPGA) » et une configuration « E. int8, flux, FPGA en continu » vérifiée contre D. Lancement : `bash lancer_flux.sh N` (voir `lancer_flux.sh`).
+
+## Version 10 (avec `fpga 5.bin`, 6 novembre 2026)
+
+Mêmes instructions NEON de calcul. Nouveauté : variable d'environnement `PART_CPU` (valeur par défaut « dynamique » d'après les chaînes du binaire), affichée dans la ligne du flux (« tuiles conv2 CPU / FPGA, PART_CPU »). Utilisation : `PART_CPU=<valeur> ./locod-cpu 10 --flux img...` ; l'échelle de la valeur (fraction, pourcentage ou nombre de tuiles) se lit sur le nombre de tuiles CPU / FPGA affiché.
