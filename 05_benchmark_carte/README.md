@@ -157,3 +157,4 @@ DATA=board_data_qat INT8=1 THREADS=2 bash lancer_banc.sh 50
 | `GDN=fast` ou `GDN=exact` (`BALLE_GDN`) | GDN avec 1/racine carrée par estimation NEON et 2 itérations de Newton (défaut) ou avec racine carrée et division scalaires (comportement d'origine) |
 
 La GDN lit maintenant la matrice gamma une fois pour 4 pixels au lieu d'une fois par pixel (ordre des sommes inchangé, résultat identique bit à bit au calcul précédent en mode `exact`). Sur PC (modèle aléatoire) : 0 symbole différent de la référence numpy en mode rapide ; l'image reconstruite diffère de la version exacte sur 2 pixels sur 36 864 (un niveau de gris).
+| `KERNEL=s8` ou `KERNEL=s16` (`BALLE_KERNEL`) | noyau des convolutions int8 : produits 8 bits `vmull.s8` + `vmlal.s8` + `vpadal.s16` (défaut) ou ancien `vmlal.s16`. Résultats identiques bit à bit (vérifié sur PC) ; bascule seule sur `s16` si un poids vaut −128 |

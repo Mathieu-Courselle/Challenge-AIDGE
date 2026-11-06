@@ -192,30 +192,47 @@ static inline float32x4_t gdn_finish(float32x4_t xv, float32x4_t tv, int inverse
     return vld1q_f32(o);
 }
 
-static void gdn_rows(float *x, const gdn_t *g, int inverse, int p0, int p1) {
+/* un pas de 4 entrees pour un pixel : le carre des 4 entrees est lu d'un coup (xq) et sert de multiplicateur par element */
+#define GMA4(A0, A1, xq_, w_) do { \
+    const float32x2_t xl_ = vget_low_f32(xq_), xh_ = vget_high_f32(xq_); \
+    A0 = vmlaq_lane_f32(A0, w0_0, xl_, 0); A1 = vmlaq_lane_f32(A1, w1_0, xl_, 0); \
+    A0 = vmlaq_lane_f32(A0, w0_1, xl_, 1); A1 = vmlaq_lane_f32(A1, w1_1, xl_, 1); \
+    A0 = vmlaq_lane_f32(A0, w0_2, xh_, 0); A1 = vmlaq_lane_f32(A1, w1_2, xh_, 0); \
+    A0 = vmlaq_lane_f32(A0, w0_3, xh_, 1); A1 = vmlaq_lane_f32(A1, w1_3, xh_, 1); } while (0)
+
+/* Traite nb pixels (multiple de 4, au plus 16) : la tranche de gamma (8 colonnes) lue pour le premier groupe de 4 pixels
+   reste dans le cache de premier niveau pour les groupes suivants, ce qui divise par nb/4 les lectures de gamma en memoire. */
+static void gdn_batch(float *x, const gdn_t *g, int inverse, int p, int nb, float (*x2)[256]) {
     const int C = g->c;
-    float x2[4][256];
-    int p = p0;
-    for (; p + 4 <= p1; p += 4) {
-        float *px0 = x + (size_t)p * C, *px1 = px0 + C, *px2 = px1 + C, *px3 = px2 + C;
-        for (int i = 0; i < C; i++) { x2[0][i] = px0[i] * px0[i]; x2[1][i] = px1[i] * px1[i]; x2[2][i] = px2[i] * px2[i]; x2[3][i] = px3[i] * px3[i]; }
-        for (int cb = 0; cb < C; cb += 8) {
-            const float32x4_t b0 = vld1q_f32(g->beta + cb), b1 = vld1q_f32(g->beta + cb + 4);
+    for (int k = 0; k < nb; k++) { const float *px = x + (size_t)(p + k) * C; for (int i = 0; i < C; i++) x2[k][i] = px[i] * px[i]; }
+    for (int cb = 0; cb < C; cb += 8) {
+        const float32x4_t b0 = vld1q_f32(g->beta + cb), b1 = vld1q_f32(g->beta + cb + 4);
+        for (int q = 0; q < nb; q += 4) {
             float32x4_t a00 = b0, a01 = b1, a10 = b0, a11 = b1, a20 = b0, a21 = b1, a30 = b0, a31 = b1;
             const float *w = g->gt + cb;
-            for (int ci = 0; ci < C; ci++, w += C) {
-                const float32x4_t w0 = vld1q_f32(w), w1 = vld1q_f32(w + 4);
-                float s = x2[0][ci]; a00 = vmlaq_n_f32(a00, w0, s); a01 = vmlaq_n_f32(a01, w1, s);
-                s = x2[1][ci];       a10 = vmlaq_n_f32(a10, w0, s); a11 = vmlaq_n_f32(a11, w1, s);
-                s = x2[2][ci];       a20 = vmlaq_n_f32(a20, w0, s); a21 = vmlaq_n_f32(a21, w1, s);
-                s = x2[3][ci];       a30 = vmlaq_n_f32(a30, w0, s); a31 = vmlaq_n_f32(a31, w1, s);
+            for (int ci = 0; ci < C; ci += 4, w += 4 * C) {
+                const float32x4_t w0_0 = vld1q_f32(w), w1_0 = vld1q_f32(w + 4),
+                                  w0_1 = vld1q_f32(w + C), w1_1 = vld1q_f32(w + C + 4),
+                                  w0_2 = vld1q_f32(w + 2 * C), w1_2 = vld1q_f32(w + 2 * C + 4),
+                                  w0_3 = vld1q_f32(w + 3 * C), w1_3 = vld1q_f32(w + 3 * C + 4);
+                const float32x4_t xa = vld1q_f32(&x2[q][ci]), xb = vld1q_f32(&x2[q + 1][ci]),
+                                  xc = vld1q_f32(&x2[q + 2][ci]), xd = vld1q_f32(&x2[q + 3][ci]);
+                GMA4(a00, a01, xa, w); GMA4(a10, a11, xb, w); GMA4(a20, a21, xc, w); GMA4(a30, a31, xd, w);
             }
+            float *px0 = x + (size_t)(p + q) * C, *px1 = px0 + C, *px2 = px1 + C, *px3 = px2 + C;
             vst1q_f32(px0 + cb, gdn_finish(vld1q_f32(px0 + cb), a00, inverse)); vst1q_f32(px0 + cb + 4, gdn_finish(vld1q_f32(px0 + cb + 4), a01, inverse));
             vst1q_f32(px1 + cb, gdn_finish(vld1q_f32(px1 + cb), a10, inverse)); vst1q_f32(px1 + cb + 4, gdn_finish(vld1q_f32(px1 + cb + 4), a11, inverse));
             vst1q_f32(px2 + cb, gdn_finish(vld1q_f32(px2 + cb), a20, inverse)); vst1q_f32(px2 + cb + 4, gdn_finish(vld1q_f32(px2 + cb + 4), a21, inverse));
             vst1q_f32(px3 + cb, gdn_finish(vld1q_f32(px3 + cb), a30, inverse)); vst1q_f32(px3 + cb + 4, gdn_finish(vld1q_f32(px3 + cb + 4), a31, inverse));
         }
     }
+}
+
+static void gdn_rows(float *x, const gdn_t *g, int inverse, int p0, int p1) {
+    const int C = g->c;
+    float x2[16][256];
+    int p = p0;
+    while (p + 4 <= p1) { int nb = (p1 - p) / 4 * 4; if (nb > 16) nb = 16; gdn_batch(x, g, inverse, p, nb, x2); p += nb; }
     for (; p < p1; p++) {          /* pixels restants (moins de 4) */
         float *px = x + (size_t)p * C;
         for (int i = 0; i < C; i++) x2[0][i] = px[i] * px[i];
@@ -313,9 +330,10 @@ extern void gs_forward(const float *entree, float **sortie);   /* M x4x4 (CHW) -
 /* ---- chemin int8 : poids et entrees 8 bits (QAT), accumulation 32 bits, GDN en flottant ----
    Calcul identique a la "fausse quantification" de affiner_qat.py :
    sortie = biais + (somme entree_int8 * poids_int8) * (echelle_entree * echelle_poids[canal]) */
-typedef struct { int8_t *w; float *sc; float inv; int cin, cinp, cout; } qlayer_t;
+typedef struct { int8_t *w, *wk; float *sc; float inv; int cin, cinp, cout; } qlayer_t;
 static qlayer_t ql[8];
 static int Q8 = 0;
+static int KS8 = 1;   /* 1 = noyau 8 bits (vmull.s8 + vpadal), 0 = noyau 16 bits (vmlal.s16) ; BALLE_KERNEL=s16 pour l'ancien */
 static int8_t *pad0q, *p1q, *p2q, *p3q, *q0q, *q1q, *q2q, *q3q;
 
 static void load_int8(const char *path) {
@@ -328,11 +346,24 @@ static void load_int8(const char *path) {
         if (fread(h, 4, 3, f) != 3 || fread(&ql[i].inv, 4, 1, f) != 1) { fprintf(stderr, "fichier int8 tronque\n"); exit(1); }
         const layer_t *L = i < 4 ? &ga[i] : &gs[i - 4];
         if (h[0] != L->cin || h[2] != L->cout || h[1] % 4 || h[1] < h[0]) { fprintf(stderr, "couche %d : dimensions int8 incoherentes avec weights.bin\n", i); exit(1); }
+        if (h[2] % 8) { fprintf(stderr, "couche %d : sorties non multiples de 8\n", i); exit(1); }
         ql[i].cin = h[0]; ql[i].cinp = h[1]; ql[i].cout = h[2];
         ql[i].sc = readf(f, h[2]);
         size_t nw = (size_t)K * K * h[1] * h[2];
         ql[i].w = xmalloc(nw);
         if (fread(ql[i].w, 1, nw, f) != nw) { fprintf(stderr, "fichier int8 tronque\n"); exit(1); }
+        for (size_t k = 0; k < nw; k++) if (ql[i].w[k] == -128) KS8 = 0;   /* le noyau 8 bits suppose des poids dans [-127, 127] */
+        /* reorganisation pour le noyau 8 bits : par prise (ky,kx), par bloc de 8 sorties, par groupe de 4 entrees,
+           32 octets = 4 vecteurs de 8 : [paire A, sorties 0-3], [A, sorties 4-7], [paire B, 0-3], [B, 4-7] ;
+           dans un vecteur, case l = (sortie l/2, entree l%2 de la paire) */
+        ql[i].wk = xmalloc(nw);
+        for (int t = 0; t < K * K; t++) for (int b = 0; b < h[2] / 8; b++) for (int g = 0; g < h[1] / 4; g++) {
+            int8_t *d = ql[i].wk + (((size_t)t * (h[2] / 8) + b) * (h[1] / 4) + g) * 32;
+            for (int v = 0; v < 4; v++) for (int l = 0; l < 8; l++) {
+                int co = b * 8 + (v & 1) * 4 + l / 2, ci = g * 4 + (v >> 1) * 2 + (l & 1);
+                d[v * 8 + l] = ql[i].w[((size_t)t * h[1] + ci) * h[2] + co];
+            }
+        }
     }
     fclose(f);
     pad0q = xmalloc((size_t)68 * 68 * 4);
@@ -357,6 +388,17 @@ static void load_int8(const char *path) {
               wl2 = vget_low_s16(t2), wh2 = vget_high_s16(t2), wl3 = vget_low_s16(t3), wh3 = vget_high_s16(t3); \
     int16x4_t x0 = LD4((i0_) + (ci_)), x1 = LD4((i1_) + (ci_)), x2 = LD4((i2_) + (ci_)), x3 = LD4((i3_) + (ci_)); \
     QMAC(0) QMAC(1) QMAC(2) QMAC(3) } while (0)
+/* noyau 8 bits : 4 pixels x 8 sorties x 4 entrees = 128 MAC en 24 instructions de calcul.
+   Produit 8x8 -> 16 bits : deux produits par case (|p| <= 127*127, somme <= 32258) puis somme par paires dans 32 bits. */
+#define SPIX(A0, A1, ip_, ci_) do { \
+    int8x8_t xa_ = vreinterpret_s8_s16(vld1_dup_s16((const int16_t *)((ip_) + (ci_)))), \
+             xb_ = vreinterpret_s8_s16(vld1_dup_s16((const int16_t *)((ip_) + (ci_) + 2))); \
+    int16x8_t t0_ = vmlal_s8(vmull_s8(wA0, xa_), wB0, xb_), t1_ = vmlal_s8(vmull_s8(wA1, xa_), wB1, xb_); \
+    A0 = vpadalq_s16(A0, t0_); A1 = vpadalq_s16(A1, t1_); } while (0)
+#define SGROUP(wk_, i0_, i1_, i2_, i3_, ci_) do { \
+    const int8_t *wq_ = (wk_) + (size_t)(ci_) * 8; \
+    int8x8_t wA0 = vld1_s8(wq_), wA1 = vld1_s8(wq_ + 8), wB0 = vld1_s8(wq_ + 16), wB1 = vld1_s8(wq_ + 24); \
+    SPIX(a00, a01, i0_, ci_); SPIX(a10, a11, i1_, ci_); SPIX(a20, a21, i2_, ci_); SPIX(a30, a31, i3_, ci_); } while (0)
 #define QSTORE(o_, A0, A1) do { \
     vst1q_f32((o_), vaddq_f32(bz0, vmulq_f32(vcvtq_f32_s32(A0), sc0))); \
     vst1q_f32((o_) + 4, vaddq_f32(bz1, vmulq_f32(vcvtq_f32_s32(A1), sc1))); } while (0)
@@ -374,10 +416,15 @@ static void convq_rows(const qjob_t *J, int y0, int y1) {
         for (int x0p = 0; x0p < ow; x0p += 4) {
             QZERO;
             for (int ky = 0; ky < K; ky++) for (int kx = 0; kx < K; kx++) {
-                const int8_t *w = Q->w + (size_t)(ky * K + kx) * cinp * cout + cb;
                 const int8_t *i0 = J->inp + (size_t)((2 * y + ky) * wp + 2 * x0p + kx) * cinp;
                 const int8_t *i1 = i0 + 2 * cinp, *i2 = i1 + 2 * cinp, *i3 = i2 + 2 * cinp;
-                for (int ci = 0; ci < cinp; ci += 4) QGROUP(w, i0, i1, i2, i3, ci, cout);
+                if (KS8) {
+                    const int8_t *wk = Q->wk + ((size_t)(ky * K + kx) * (cout / 8) + cb / 8) * (cinp / 4) * 32;
+                    for (int ci = 0; ci < cinp; ci += 4) SGROUP(wk, i0, i1, i2, i3, ci);
+                } else {
+                    const int8_t *w = Q->w + (size_t)(ky * K + kx) * cinp * cout + cb;
+                    for (int ci = 0; ci < cinp; ci += 4) QGROUP(w, i0, i1, i2, i3, ci, cout);
+                }
             }
             float *o = J->out + (size_t)(y * ow + x0p) * cout + cb;
             QSTORE(o, a00, a01); o += cout; QSTORE(o, a10, a11); o += cout;
@@ -407,10 +454,15 @@ static void deconvq_rows(const qjob_t *J, int y0, int y1) {
                 const int iy = (oy + 2 - ky) / 2;
                 for (int kx = px; kx < K; kx += 2) {
                     const int sx = (px + 2 - kx) / 2;
-                    const int8_t *w = Q->w + (size_t)(ky * K + kx) * cin * cout + cb;
                     const int8_t *i0 = J->inp + (size_t)((iy + 1) * wp + (x0p + sx + 1)) * cin;
                     const int8_t *i1 = i0 + cin, *i2 = i1 + cin, *i3 = i2 + cin;
-                    for (int ci = 0; ci < cin; ci += 4) QGROUP(w, i0, i1, i2, i3, ci, cout);
+                    if (KS8) {
+                        const int8_t *wk = Q->wk + ((size_t)(ky * K + kx) * (cout / 8) + cb / 8) * (cin / 4) * 32;
+                        for (int ci = 0; ci < cin; ci += 4) SGROUP(wk, i0, i1, i2, i3, ci);
+                    } else {
+                        const int8_t *w = Q->w + (size_t)(ky * K + kx) * cin * cout + cb;
+                        for (int ci = 0; ci < cin; ci += 4) QGROUP(w, i0, i1, i2, i3, ci, cout);
+                    }
                 }
             }
             float *o = J->out + (size_t)(oy * ow + px + 2 * x0p) * cout + cb;
@@ -568,7 +620,11 @@ int main(int argc, char **argv) {
     load_weights(argv[1]); alloc_buffers();
     { const char *g = getenv("BALLE_GDN"); GDN_FAST = !(g && !strcmp(g, "exact")); const char *pf = getenv("BALLE_PROFILE"); PROF = pf && *pf && *pf != '0'; }
     printf("fils de calcul : %d | GDN : %s%s\n", NT, GDN_FAST ? "rapide (1/sqrt NEON)" : "exacte", PROF ? " | chronometrage par etape" : "");
-    { const char *e = getenv("BALLE_INT8"); if (e && *e) { load_int8(e); printf("noyaux int8 : %s\n", e); } }
+    { const char *e = getenv("BALLE_INT8"); if (e && *e) {
+        const char *k = getenv("BALLE_KERNEL"); int veut8 = !(k && !strcmp(k, "s16"));
+        load_int8(e);
+        if (!veut8) KS8 = 0;
+        printf("noyaux int8 : %s | produit : %s\n", e, KS8 ? "8 bits (vmull.s8 + vpadal)" : "16 bits (vmlal.s16)"); } }
 #ifdef USE_ACETONE_ENC
     printf("encodeur : code Acetone (ga_forward)\n");
 #else
