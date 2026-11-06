@@ -454,3 +454,93 @@ Script : `08_affinage/affiner_qat.py`. Il simule l'int8 (poids par canal, entré
 Lecture : l'entraînement récupère environ 1,5 dB en int8 (perte de 2,54 dB à 1,02 dB par rapport au flottant), avec un débit un peu plus bas. Un premier lancement a divergé à cause d'un gradient faux sur les valeurs saturées (corrigé). Un second lancement recalibrait les échelles en fin d'entraînement, ce qui faisait retomber le résultat à 28,38 dB : la recalibration a été supprimée, les échelles d'entraînement sont exportées. Le tableau ci-dessus est celui d'un lancement complet avec le script corrigé (3 000 pas, environ 3 minutes sur RTX 3060).
 
 Limites : perte int8 de 2,54 dB ici contre 1,40 dB dans l'étude de `quantif_int8.py` (jeux de calibration et de mesure différents : à rapprocher) ; le schéma de quantification (échelle par canal pour les poids, par couche pour les entrées) doit être confirmé avec celui de la chaîne Acetone / LoCoD ; de nouveaux poids imposent un nouvel export, `locod-cpu` et bitstream ; aucun test de ces poids sur la carte.
+
+## Notre code `balle.c` : deux cœurs et noyaux int8 avec les poids QAT (6 novembre 2026)
+
+`balle.c` est notre implémentation complète sur la carte (encodeur g_a, codage rANS, décodeur g_s), recompilable sans l'équipe (Docker `sdk_pynqz2`). Deux optimisations, mesurées sur la carte, 50 images 64x64 du dossier test (tirage fixe), un lancement par ligne :
+
+| Configuration | Compression | Décompression | Octets moyens | PSNR moyen |
+|---|---|---|---|---|
+| flottant, 1 fil (référence) | 907,1 ms | 863,0 ms | 163,3 | 30,51 dB |
+| flottant, 2 fils | 439,3 ms | 425,4 ms | 163,3 | 30,51 dB |
+| **int8 (poids QAT), 2 fils** | **206,1 ms** | **202,6 ms** | 157,4 | 29,80 dB |
+
+Gain total : ×4,4 en compression, ×4,3 en décompression. PC (CompressAI, flottant d'origine) : 165,8 octets, 30,51 dB, 3,7 ms ; modèle QAT en flottant sur PC : 163,5 octets, 29,91 dB.
+
+### Ce qui a été fait
+
+- **Deux cœurs** (`BALLE_THREADS=2`) : chaque couche est coupée en deux moitiés de lignes de sortie. Résultat identique bit à bit à un fil (octets, PSNR, symboles).
+- **Noyaux int8** (`BALLE_INT8=int8.bin`) : convolutions et déconvolutions de g_a et g_s en entiers 8 bits (NEON, `vmlal_lane_s16`, accumulation 32 bits), GDN et codage rANS en flottant. Même calcul que la fausse quantification de `08_affinage/affiner_qat.py` (poids par canal de sortie, entrées par couche). Les poids viennent du QAT (`qat_q3.pth` pour la GDN, les biais et les tables du codeur entropique ; `qat_q3_int8.npz` pour les convolutions).
+- Validation sur PC (`test_balle_int8.py`, modèle aléatoire) : 0 symbole différent de la référence numpy sur l'encodeur ; décodeur identique couche par couche (erreur relative 1e-7) ; un fil et deux fils identiques.
+
+### Lecture
+
+- Aller-retour complet (compression + décompression) : 409 ms par image, soit environ 2,4 images par seconde, au lieu de 1 770 ms (0,56 image par seconde).
+- Sur l'image 0, 11 symboles sur 3 072 diffèrent du modèle QAT en flottant et l'image reconstruite s'écarte de 2,6e-2 au maximum : c'est l'effet normal de l'int8. Sur les 50 images, la carte donne 29,80 dB contre 29,91 dB pour le modèle QAT en flottant sur PC (-0,11 dB).
+- Face au modèle d'origine, -0,71 dB et -3,6 % d'octets : ce n'est pas le même point de fonctionnement (le QAT perd 0,6 dB en flottant, voir la section QAT), donc ce n'est pas une perte à débit égal.
+
+### Limites
+
+- Un lancement par configuration, 50 images ; les temps du flottant à 1 fil (907,1 ms) et du banc initial (922,7 ms sur 200 images) diffèrent de 1,7 %.
+- Le chronométrage ne détaille pas les étapes : on ne sait pas encore la part de la GDN flottante, du codage rANS et des copies dans les 206 ms. Le suspect principal est la GDN (racine carrée et division scalaires, multiplication de matrice 128x128 par pixel).
+- Le noyau int8 n'a pas été comparé sur la carte au même modèle en flottant avec les mêmes poids QAT.
+- Poids du QAT : `qat_q3.pth` et `board_data_qat/` ne sont pas versionnés (voir `.gitignore`).
+
+## `locod-cpu 7` et `fpga 4.bin` (6 novembre 2026)
+
+Nouveau circuit (1 259 562 octets différents de `fpga 3.bin`) et nouveau programme : seule conv2 est sur le FPGA, avec 2 accélérateurs et les poids de conv2 chargés une seule fois dans le FPGA (34,1 ms), GDN et quantification fusionnées (deux variantes, choix automatique). Moyennes sur 6 images, mêmes images que les versions 4 et 6 :
+
+| Configuration | `locod-cpu 6` | `locod-cpu 7` |
+|---|---|---|
+| A. flottant, tout CPU | 294,4 ms | 294,0 ms |
+| B. int8, CPU seul | 79,3 ms | 80,8 ms (79,7 à 84,8) |
+| C. conv2 sur FPGA seul | 331,3 ms | **109,0 ms** (108,8 à 109,3) |
+| **D. conv2 sur FPGA + CPU** | 80,9 ms | **74,2 ms** (72,5 à 76,2) |
+
+Les latents sont identiques à ceux de la version 6 (mêmes PSNR, mêmes nombres de symboles différents) : aucune perte de qualité. B, C et D restent identiques bit à bit.
+
+### Diagnostic (image 0)
+
+| Mesure | Valeur |
+|---|---|
+| conv2 / conv4 / conv6, B | 39,8 / 14,8 / 1,5 ms |
+| conv2 / conv4 / conv6, C (FPGA seul sur conv2) | 70,0 / 10,0 / 1,6 ms |
+| conv2 / conv4 / conv6, D | 35,8 / 11,2 / 1,7 ms |
+| préparation et copie des tuiles (C) | 1,5 ms ; attente du FPGA 63,7 ms |
+| B : conv0 ; GDN + quantification | 5,3 ms ; 23,4 ms (GDN exacte du mode A : 17,3 ms) |
+| GDN + quantification, couche 1 | rapide 16,03 ms, exacte 30,97 ms : rapide retenue |
+| tâche de 64 canaux | CPU 2,66 ms par fil, FPGA 4,33 ms par accélérateur (2 en parallèle) |
+| banc FPGA (conv2, 64 canaux) | 1 accélérateur seul 3,83 ms ; 2 ensemble 4,49 ms pour 2 tâches |
+| B sur 1 fil | 155,6 ms (conv0 + GDN 51,6 ; conv2/4/6 104,0) |
+
+### Lecture
+
+- **Première fois que le FPGA aide** : D (74,2 ms) bat le CPU seul (80,0 ms hors image 0, soit -7 %) et le meilleur résultat précédent (79,3 ms).
+- Une tâche sur le FPGA est maintenant 1,44 fois plus lente que sur un cœur CPU (3,83 contre 2,66 ms), contre environ 6,8 fois avec la version 6. Deux accélérateurs vont 1,7 fois plus vite qu'un seul : le goulot de la mémoire partagée semble levé.
+- Sur conv2, le FPGA seul fait 70 ms contre 39,8 ms au CPU. Avec un partage idéal, on attendrait environ 25 ms ; D mesure 35,8 ms avec 40 tuiles au FPGA sur environ 46 idéales. L'écart vient peut-être d'une contention mémoire entre CPU et FPGA (hypothèse non vérifiée).
+- **Le CPU seul n'a pas progressé** : B est à 80,0 ms contre 79,3 ms, et sur un fil la partie « conv0 + GDN » passe de 41,8 à 51,6 ms. La GDN fusionnée de la version 7 est plus lente en CPU seul que celle de la version 6.
+
+### Limites
+
+- Une seule série de 6 images, une seule exécution de chaque configuration par image ; l'image 0 est plus lente (84,8 ms en B) : premier passage.
+- Les 34,1 ms de chargement des poids sont payés une fois par exécution du programme, pas par image ; sur une seule image, ils comptent.
+- Le diagnostic détaillé n'est affiché que pour l'image 0.
+
+
+## locod-cpu 8 avec fpga 4.bin (6 novembre 2026, 6 images, encodeur g_a)
+
+| Configuration | v7 | v8 | Écart |
+|---|---|---|---|
+| A. flottant, tout CPU | 294,0 ms | 294,0 ms | 0 |
+| B. int8, CPU seul | 80,8 ms | **71,9 ms** | −11 % |
+| C. int8, conv2 sur FPGA seul | 109,0 ms | 101,2 ms | −7 % |
+| D. int8, FPGA + CPU | 74,2 ms | **65,1 ms** | −12 % |
+
+- Détail B : conv0 + GDN ≈ 20,3 ms (v7 ≈ 25 ms), conv2/4/6 ≈ 51,5 ms (v7 ≈ 56 ms).
+- D : 120 à 128 tuiles sur CPU, 36 à 44 sur FPGA (sur 164) ; la part du FPGA reste d'environ un quart.
+- B, C et D restent identiques bit à bit ; qualité inchangée : PSNR carte 25,09 dB contre 25,14 dB PyTorch, 27,2 symboles différents sur 3072.
+- Gain du FPGA (D contre B) : 6,8 ms (9 %), comme en v7 (6,6 ms).
+- Progression de l'encodeur sur la carte : 313 ms (v3, B) puis 137 (v4), 79 (v6), 72 (v8) ; avec FPGA : 247 (v3, D) puis 65 (v8).
+- Notre `balle.c` (codec complet, 2 fils, int8 QAT) : encodeur 145 ms, dont convolutions 103 ms et GDN 38 ms. Les cibles données par v8 : convolutions ≈ 51 ms, conv0 + GDN ≈ 20 ms.
+
+Sortie complète : `05_benchmark_carte/locod_data/archives/locod8_fpga4_6images_sortie_complete.txt`.
