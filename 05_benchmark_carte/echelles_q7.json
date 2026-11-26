@@ -1,0 +1,18 @@
+{
+ "qualite": 7,
+ "convolutions_g_a": 4,
+ "echelle_entree_amax": [
+  1.0,
+  0.949247395992279,
+  2.312325668334961,
+  5.032461404800415
+ ],
+ "qmax": 127,
+ "poids": "int8, une echelle par canal de sortie",
+ "facteurs_vs_max_global": [
+  1.0,
+  0.9,
+  0.8,
+  0.9
+ ]
+}

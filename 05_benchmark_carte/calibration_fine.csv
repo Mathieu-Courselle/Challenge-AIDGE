@@ -1,0 +1,13 @@
+qualite,calibration,psnr,ssim7,psnr_x_ssim7,psnr_x_ssim_gauss,perte_vs_float
+7,float (reference),36.067,0.9300,33.543,33.448,0.000
+7,v1 max moyen sur 20 images,35.184,0.9239,32.507,32.418,-1.036
+7,v2 max moyen sur 100 images,35.321,0.9139,32.278,32.170,-1.264
+7,v3 max global sur 100 images,35.751,0.9261,33.108,33.007,-0.435
+7,"v4 = v3 avec couche 1 a 1,0",35.751,0.9261,33.108,33.007,-0.435
+7,v5 = v4 + facteur par couche (choisi sur train),35.780,0.9265,33.152,33.054,-0.391
+8,float (reference),37.714,0.9497,35.816,35.737,0.000
+8,v1 max moyen sur 20 images,36.620,0.9446,34.592,34.517,-1.224
+8,v2 max moyen sur 100 images,36.950,0.9446,34.904,34.826,-0.913
+8,v3 max global sur 100 images,37.217,0.9439,35.128,35.042,-0.688
+8,"v4 = v3 avec couche 1 a 1,0",37.217,0.9439,35.128,35.042,-0.688
+8,v5 = v4 + facteur par couche (choisi sur train),37.391,0.9467,35.399,35.316,-0.417

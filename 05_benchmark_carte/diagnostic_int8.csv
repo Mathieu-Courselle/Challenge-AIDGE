@@ -1,0 +1,40 @@
+qualite,groupe,test,psnr,ssim7,psnr_x_ssim7,psnr_x_ssim_gauss,perte_vs_float
+6,ref,float (reference),34.277,0.9106,31.212,31.054,0.000
+6,A calibration,percentile 99.9,30.486,0.8121,24.759,24.537,-6.452
+6,A calibration,percentile 99.99,33.080,0.8786,29.065,28.859,-2.146
+6,A calibration,percentile 99.999,33.532,0.9008,30.206,30.040,-1.005
+6,A calibration,percentile maximum,33.629,0.9034,30.381,30.224,-0.831
+6,B une couche int8,"couche 1 seule ((192, 3, 5, 5))",33.755,0.9068,30.611,30.458,-0.601
+6,B une couche int8,"couche 2 seule ((192, 192, 5, 5))",33.760,0.9091,30.690,30.546,-0.521
+6,B une couche int8,"couche 3 seule ((192, 192, 5, 5))",33.811,0.8815,29.804,29.588,-1.408
+6,B une couche int8,"couche 4 seule ((320, 192, 5, 5))",34.208,0.9100,31.129,30.974,-0.082
+6,C couche k en 16 bits,"couche 1 en 16 bits, les autres int8",33.087,0.8796,29.102,28.898,-2.110
+6,C couche k en 16 bits,"couche 2 en 16 bits, les autres int8",33.074,0.8777,29.031,28.832,-2.181
+6,C couche k en 16 bits,"couche 3 en 16 bits, les autres int8",33.067,0.8782,29.039,28.833,-2.172
+6,C couche k en 16 bits,"couche 4 en 16 bits, les autres int8",33.108,0.8792,29.107,28.902,-2.104
+7,ref,float (reference),35.724,0.9346,33.388,33.265,0.000
+7,A calibration,percentile 99.9,31.208,0.8317,25.957,25.764,-7.431
+7,A calibration,percentile 99.99,34.272,0.9014,30.893,30.724,-2.495
+7,A calibration,percentile 99.999,34.881,0.9260,32.301,32.169,-1.087
+7,A calibration,percentile maximum,34.934,0.9285,32.437,32.317,-0.951
+7,B une couche int8,"couche 1 seule ((192, 3, 5, 5))",35.083,0.9317,32.687,32.565,-0.701
+7,B une couche int8,"couche 2 seule ((192, 192, 5, 5))",35.157,0.9331,32.805,32.690,-0.583
+7,B une couche int8,"couche 3 seule ((192, 192, 5, 5))",35.187,0.9066,31.902,31.717,-1.486
+7,B une couche int8,"couche 4 seule ((320, 192, 5, 5))",35.636,0.9332,33.255,33.135,-0.133
+7,C couche k en 16 bits,"couche 1 en 16 bits, les autres int8",34.253,0.9012,30.870,30.705,-2.518
+7,C couche k en 16 bits,"couche 2 en 16 bits, les autres int8",34.273,0.9011,30.884,30.714,-2.505
+7,C couche k en 16 bits,"couche 3 en 16 bits, les autres int8",34.273,0.9010,30.881,30.714,-2.507
+7,C couche k en 16 bits,"couche 4 en 16 bits, les autres int8",34.313,0.9017,30.939,30.773,-2.449
+8,ref,float (reference),37.420,0.9534,35.677,35.575,0.000
+8,A calibration,percentile 99.9,33.148,0.8768,29.065,28.860,-6.612
+8,A calibration,percentile 99.99,35.976,0.9428,33.917,33.805,-1.760
+8,A calibration,percentile 99.999,36.356,0.9473,34.439,34.335,-1.238
+8,A calibration,percentile maximum,36.437,0.9485,34.560,34.456,-1.117
+8,B une couche int8,"couche 1 seule ((192, 3, 5, 5))",36.515,0.9493,34.664,34.561,-1.014
+8,B une couche int8,"couche 2 seule ((192, 192, 5, 5))",36.958,0.9513,35.160,35.059,-0.518
+8,B une couche int8,"couche 3 seule ((192, 192, 5, 5))",37.041,0.9503,35.198,35.082,-0.479
+8,B une couche int8,"couche 4 seule ((320, 192, 5, 5))",37.255,0.9503,35.404,35.296,-0.273
+8,C couche k en 16 bits,"couche 1 en 16 bits, les autres int8",35.986,0.9436,33.958,33.843,-1.719
+8,C couche k en 16 bits,"couche 2 en 16 bits, les autres int8",36.003,0.9433,33.961,33.848,-1.716
+8,C couche k en 16 bits,"couche 3 en 16 bits, les autres int8",35.990,0.9431,33.941,33.827,-1.736
+8,C couche k en 16 bits,"couche 4 en 16 bits, les autres int8",36.010,0.9432,33.965,33.848,-1.712
