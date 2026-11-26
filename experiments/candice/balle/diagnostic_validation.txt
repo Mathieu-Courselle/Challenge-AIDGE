@@ -1,0 +1,84 @@
+Nombre d'images de calibration : 8
+Début de la simulation INT8...
+
+Simulation INT8 préparée.
+Opérateurs après transformation :
+- PaddedConv2D
+- Quantizer
+- Quantizer
+- Dequantizer
+- Producer
+- Producer
+
+Cette étape ne sauvegarde pas encore de modèle quantifié.
+
+--- Comparaison des sorties ---
+Forme : (1, 128, 32, 32)
+Plage float32 : -0.54503214 0.7110666
+Plage INT8 simulée : -0.55202913 0.70258254
+Erreur absolue maximale : 0.0161077082157135
+RMSE : 0.005104537178492436
+Erreur relative RMS (%) : 4.688621056373752
+
+--- Validation sur de nouvelles images ---
+Ignorée, déjà utilisée en calibration : 0300724_000.png
+0300724_001.png : RMSE=0.005689, erreur max=0.045990, erreur relative=4.06 %
+0300724_002.png : RMSE=0.005125, erreur max=0.017415, erreur relative=4.63 %
+0300724_003.png : RMSE=0.005163, erreur max=0.040668, erreur relative=4.41 %
+0300724_004.png : RMSE=0.005194, erreur max=0.037764, erreur relative=4.40 %
+0300724_005.png : RMSE=0.006776, erreur max=0.126364, erreur relative=4.13 %
+0300724_006.png : RMSE=0.005221, erreur max=0.044852, erreur relative=4.24 %
+0300724_007.png : RMSE=0.005151, erreur max=0.038418, erreur relative=4.45 %
+0300724_008.png : RMSE=0.005255, erreur max=0.051787, erreur relative=4.47 %
+0300724_009.png : RMSE=0.005140, erreur max=0.030840, erreur relative=4.30 %
+0300724_010.png : RMSE=0.005139, erreur max=0.016871, erreur relative=4.76 %
+0300724_011.png : RMSE=0.005556, erreur max=0.030799, erreur relative=4.38 %
+0300724_012.png : RMSE=0.005682, erreur max=0.030799, erreur relative=4.28 %
+0300724_013.png : RMSE=0.005163, erreur max=0.017320, erreur relative=4.78 %
+0300724_014.png : RMSE=0.005142, erreur max=0.017644, erreur relative=4.74 %
+0300724_015.png : RMSE=0.005156, erreur max=0.016636, erreur relative=4.72 %
+0300724_016.png : RMSE=0.005213, erreur max=0.031531, erreur relative=4.46 %
+0300724_017.png : RMSE=0.005103, erreur max=0.018116, erreur relative=4.58 %
+0300724_018.png : RMSE=0.005160, erreur max=0.022587, erreur relative=4.66 %
+0300724_019.png : RMSE=0.005147, erreur max=0.019804, erreur relative=4.66 %
+0300724_020.png : RMSE=0.005109, erreur max=0.018482, erreur relative=4.63 %
+0300724_021.png : RMSE=0.005219, erreur max=0.025041, erreur relative=4.62 %
+0300724_022.png : RMSE=0.005374, erreur max=0.041416, erreur relative=4.19 %
+0300724_023.png : RMSE=0.005198, erreur max=0.018550, erreur relative=4.66 %
+0300729_000.png : RMSE=0.005271, erreur max=0.025137, erreur relative=3.79 %
+0300729_001.png : RMSE=0.007024, erreur max=0.028463, erreur relative=5.04 %
+0300729_002.png : RMSE=0.004941, erreur max=0.017938, erreur relative=3.92 %
+0300729_003.png : RMSE=0.005435, erreur max=0.023231, erreur relative=3.82 %
+0300729_004.png : RMSE=0.005315, erreur max=0.025641, erreur relative=3.74 %
+0300729_005.png : RMSE=0.005381, erreur max=0.025852, erreur relative=3.63 %
+0300729_006.png : RMSE=0.007737, erreur max=0.028741, erreur relative=5.33 %
+0300729_007.png : RMSE=0.005170, erreur max=0.023752, erreur relative=3.66 %
+0300729_008.png : RMSE=0.005038, erreur max=0.021775, erreur relative=4.04 %
+0300729_009.png : RMSE=0.004948, erreur max=0.023679, erreur relative=3.99 %
+0300729_010.png : RMSE=0.005985, erreur max=0.060349, erreur relative=4.09 %
+0300729_011.png : RMSE=0.005203, erreur max=0.023786, erreur relative=4.04 %
+0300729_012.png : RMSE=0.004759, erreur max=0.016861, erreur relative=4.24 %
+0300729_013.png : RMSE=0.004764, erreur max=0.019666, erreur relative=4.09 %
+0300729_014.png : RMSE=0.005318, erreur max=0.026448, erreur relative=4.01 %
+0300729_015.png : RMSE=0.004850, erreur max=0.020470, erreur relative=4.06 %
+0300729_016.png : RMSE=0.004942, erreur max=0.021263, erreur relative=4.21 %
+0300729_017.png : RMSE=0.005521, erreur max=0.511665, erreur relative=4.43 %
+0300729_018.png : RMSE=0.007696, erreur max=0.632540, erreur relative=5.36 %
+0300729_019.png : RMSE=0.006796, erreur max=0.029157, erreur relative=4.89 %
+0300729_020.png : RMSE=0.004987, erreur max=0.023746, erreur relative=4.05 %
+
+Nombre d'images testées : 44
+Résultats enregistrés dans resultats_validation_int8.json
+[[94mNOTICE[0m] -  === QUANT PTQ 0.3.0 === 
+[[94mNOTICE[0m] -  Preparing the network for the PTQ ... 
+[[94mNOTICE[0m] -  Inserting the scaling nodes ...
+[[94mNOTICE[0m] -  Normalizing the parameters ...
+[[94mNOTICE[0m] -  Computing the value ranges ...
+[[94mNOTICE[0m] -  Optimizing the clipping values ...
+[[94mNOTICE[0m] -  Normalizing the activations ...
+[[94mNOTICE[0m] -  Quantizing the normalized network ...
+[[94mNOTICE[0m] -  Performing dequantization ...
+[[94mNOTICE[0m] -  SCALING FACTOR : 130.92783 (InputRescaling)
+[[94mNOTICE[0m] -  SCALING FACTOR : 0.001961872 (data_0_Conv_Scaling)
+[[94mNOTICE[0m] -  Folding the Producer's Quantizers ...
+[[94mNOTICE[0m] -  Network is quantized !

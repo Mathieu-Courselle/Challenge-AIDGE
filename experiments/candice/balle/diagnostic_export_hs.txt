@@ -1,0 +1,27 @@
+ONNX valid: Counter({'Relu': 3, 'ConvTranspose': 2, 'Conv': 1})
+ONNX Runtime: (1, 128, 1, 1) -> (1, 192, 4, 4)
+aidge-core 0.10.0.post3
+aidge-backend-cpu 0.10.0.post3
+aidge-onnx 0.10.0.post3
+aidge-export-acetone 0.4.0a0
+Aidge nodes: Counter({'Producer': 6, 'ReLU': 3, 'PaddedConvTranspose2D': 2, 'PaddedConv2D': 1})
+Supported operators: 10 (3 types)
+- PaddedConv2D: 1
+- Producer: 6
+- ReLU: 3
+Unsupported operators: 2 (1 types)
+- PaddedConvTranspose2D: 2
+Supported types coverage: 75.0% (3/4)
+Aidge CPU vs ONNX Runtime: PASS
+[[31mERROR[0m] - Assertion failed: it != C::registry().cend() in /project/aidge/aidge_core/include/aidge/utils/Registrar.hpp:114
+Traceback (most recent call last):
+  File "<chemin-local>", line 98, in <module>
+    main()
+  File "<chemin-local>", line 73, in main
+    graph.compile(backend=ac.ExportLibAcetone._name,
+RuntimeError: missing or invalid registrar key: "export_acetone" for registrable object N5Aidge16ConvTranspose_OpILh2EEE
+Did you include/import the corresponding module?
+If so, it is possible that the object is not yet supported.
+
+Available registrar keys are:
+    cpu

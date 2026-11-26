@@ -1,0 +1,90 @@
+Chargement du module de quantification...
+Module chargé : <chemin-local>
+
+--- quantizability_report ---
+quantizability_report(graphView: aidge_core.aidge_core.GraphView) -> None
+
+
+Print a full quantizability report indicating which operator is supported,
+which will stay in Float precision and which is not supported by the PTQ.
+
+:param graph_view: The GraphView to be check.
+:type graph_view: :py:class:`aidge_core.GraphView`
+
+--- auto_assign_node_precision ---
+auto_assign_node_precision(graphview: aidge_core.aidge_core.GraphView, act_precision: aidge_core.aidge_core.dtype, weight_precision: aidge_core.aidge_core.dtype, bias_precision: aidge_core.aidge_core.dtype) -> None
+
+
+Automatically assigns precision attributes to all nodes in a computation graph.
+
+This function traverses every node in the given graph and tags it with precision-related
+attributes used for quantization (e.g., INT8, FLOAT32, etc.). It distinguishes between activation,
+weight, and bias precisions, and automatically sets the correct precision depending on the node type
+(affine, merging, or producer).
+
+- Nodes that already have a "quantization.ptq.precision" attribute are skipped.
+- "Producer" nodes (e.g., graph inputs) are not modified.
+- For affine nodes, parent nodes corresponding to weights and biases are also tagged
+  with their respective precisions.
+- Each node receives both "quantization.ptq.precision" and, when applicable,
+  "quantization.ptq.accumulationprecision" attributes.
+
+:param graphview: Shared pointer to the computation graph to annotate.
+:type graphview: :py:class:`aidge_core.GraphView`
+:param act_precision: Data type representing the precision of activations (e.g., INT8, FLOAT32).
+:type act_precision: :py:class:`aidge_core.DataType`
+:param weight_precision: Data type representing the precision of weights.
+:type weight_precision: :py:class:`aidge_core.DataType`
+:param bias_precision: Data type representing the precision of biases and accumulation.
+:type bias_precision: :py:class:`aidge_core.DataType`
+:return: None
+
+:note: This function only assigns metadata tags — it does not perform actual quantization
+       or data casting. It **must** be called before invoking the main quantization pipeline,
+       unless you manually tag every node with the required precision attributes.
+
+--- quantize_network ---
+quantize_network(network: aidge_core.aidge_core.GraphView, calibration_set: collections.abc.Sequence[aidge_core.aidge_core.Tensor], clipping_mode: aidge_quantization.aidge_quantization.Clipping = <Clipping.MAX: 1>, rescale_inputs: bool = False, equalize: bool = True, channel_wise: bool = False, no_quant: bool = False, optimize_signs: bool = False, single_shift: bool = False, fold_graph: bool = True, fake_quantize: bool = False, dequantize: bool = False, verbose: bool = False) -> None
+
+
+Main quantization routine. Performs every step of the quantization pipeline.
+
+:param network: The GraphView to be quantized.
+:type network: :py:class:`aidge_core.GraphView`
+:param calibration_set: The input dataset used for the activations calibration.
+:type calibration_set: list of :py:class:`aidge_core.Tensor`
+:param clipping_mode: Type of the clipping optimization. Can be either 'MAX', 'MSE', 'AA' or 'KL'.
+:type clipping_mode: :py:class:`aidge_quantization.Clipping`
+:param no_quant: Whether to apply the rounding operations or not.
+:type no_quant: bool
+:param optimize_signs: Whether to take account of the IO signs of the operators or not.
+:type optimize_signs: bool
+:param single_shift: Whether to convert the scaling factors into bit-shifts. If true the approximations are compensated using the previous nodes parameters.
+:type single_shift: bool
+:param fold_graph: Whether to fold the parameter quantizers after the quantization or not.
+:type fold_graph: bool
+:param fake_quantize: Whether to keep float representation for quantized data type.
+:type fake_quantize: bool
+:param dequantize: Whether to dequantize the outputs of the network or not.
+:type dequantize: bool
+:param verbose: Whether to print extra information about the quantization process or not.
+:type verbose: bool
+
+Chargement de l'encodeur Ballé...
+
+Rapport de compatibilité avec la quantification :
+========================================
+      Graph Quantizability Report       
+========================================
+
+- [ok] Conv2D x3
+- [ok] Div x3
+- [ok] Mul x3
+- [ok] PaddedConv2D x4
+- [ok] Producer x14
+- [?] Sqrt x3
+
+Summary
+-------
+The graph is not fully quantizable
+  - Unknown operators detected, see [?]: please open an issue at https://gitlab.eclipse.org/eclipse/aidge/aidge/-/issues so they can be supported.

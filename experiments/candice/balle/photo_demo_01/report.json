@@ -1,0 +1,18 @@
+{
+  "image": "0300724_000.png",
+  "width": 64,
+  "height": 64,
+  "payload_bytes": 84,
+  "original_png_bytes": 4855,
+  "rgb_bytes": 12288,
+  "bpp": 0.1640625,
+  "psnr_db": 37.81489425231512,
+  "compress_ms_first_run": 7.375778164714575,
+  "decompress_ms_first_run": 13.118440983816981,
+  "model": "bmshj2018_factorized",
+  "quality": 3,
+  "entropy_shape": [
+    4,
+    4
+  ]
+}

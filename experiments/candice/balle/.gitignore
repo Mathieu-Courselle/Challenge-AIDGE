@@ -1,0 +1,15 @@
+# Produits reconstructibles uniquement ; modèles, payloads et références conservés.
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+**/build/
+**/bin/
+*.o
+*.d
+hs_c_manuel_01/hs
+test_convtranspose_01/test_convtranspose
+test_convtranspose_02/test_convtranspose
+
+# Conserver explicitement les modèles nécessaires malgré les exclusions héritées.
+!**/*.onnx
