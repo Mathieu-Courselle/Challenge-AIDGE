@@ -23,9 +23,11 @@ MODE=${2:-}
 BOARD_IP=${BOARD_IP:-192.168.0.10}
 THREADS=${THREADS:-1}
 PROFILE=${PROFILE:-0}         # 1 = chronometrage par etape (convolutions, GDN, bordures, rANS)
+OPTIONS=${OPTIONS:--O2}         # options de compilation, par exemple OPTIONS="-O3 -mcpu=cortex-a9 -mfpu=neon -mtune=cortex-a9"
 KERNEL=${KERNEL:-s8}          # s8 = produits 8 bits vmull.s8 + vpadal (defaut) ; s16 = ancien noyau vmlal.s16
 GDN=${GDN:-fast}              # fast = 1/sqrt NEON (defaut) ; exact = racine carree et division scalaires
 DATA=${DATA:-board_data}      # dossier des poids et des images (board_data_qat pour le modele QAT)
+QUAL=${QUAL:-3}             # qualite du modele (8 = qualite 8, avec INT8=1 et DATA=board_data_q8)
 INT8=${INT8:-0}               # 1 = noyaux int8 (il faut $DATA/int8.bin)
 WIN_STAGE=${WIN_STAGE:-/mnt/c/Users/hugop/balle_carte}
 cd "$(dirname "$0")"
@@ -40,11 +42,15 @@ if [ -f $DATA/weights.bin ] && [ -f $DATA/images.bin ] && [ -f $DATA/ref.csv ] \
   echo "deja prepares dans $DATA/ (on les reutilise)"
 else
   python3 -c "import torch, compressai" 2>/dev/null || { echo "torch / compressai introuvables : lance d'abord  source ~/venv-cai/bin/activate"; exit 1; }
-  python3 export_for_board.py "$N" 3 "$DATA"
+  if [ "${QUAL:-3}" -ge 6 ]; then
+    python3 export_q8.py "$N" "$QUAL" "$DATA"      # qualite elevee : int8 par canal (int8.bin) ; dataset : ~/DataSet (RACINE=... pour changer)
+  else
+    python3 export_for_board.py "$N" "${QUAL:-3}" "$DATA"
+  fi
 fi
 
 etape "2/7 compilation pour la carte (docker sdk_pynqz2)"
-docker run --rm -v "$PWD":/workdir sdk_pynqz2 bash -c '. /opt/petalinux-sdk/environment-setup-* && $CC -O2 -std=gnu11 -pthread balle.c -o balle -lm'
+docker run --rm -e OPTS="$OPTIONS" -v "$PWD":/workdir sdk_pynqz2 bash -c '. /opt/petalinux-sdk/environment-setup-* && echo "CC = $CC"; $CC $OPTS -std=gnu11 -pthread balle.c -o balle -lm'
 file balle
 EXEC="balle"
 CSV_DEMANDES="board.csv recon.bin resultats_banc.txt"
@@ -61,7 +67,7 @@ cp $EXEC $DATA/weights.bin $DATA/images.bin $DATA/check.bin "$WIN_STAGE"/
 SEND="$EXEC weights.bin images.bin check.bin"
 ENVINT=""
 if [ "$INT8" = "1" ]; then
-  [ -f "$DATA/int8.bin" ] || { echo "INT8=1 : $DATA/int8.bin introuvable (voir export_int8.py)"; exit 1; }
+  [ -f "$DATA/int8.bin" ] || { echo "INT8=1 : $DATA/int8.bin introuvable (qualite >= 6 : export_q8.py le cree)"; exit 1; }
   cp "$DATA/int8.bin" "$WIN_STAGE"/
   SEND="$SEND int8.bin"; ENVINT="BALLE_INT8=int8.bin"
 fi

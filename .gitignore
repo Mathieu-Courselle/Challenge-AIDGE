@@ -32,3 +32,11 @@ qat_q3.pth
 energie.csv
 board_data_qat/
 board_data_qat/
+board_data*/
+*.bin
+*.zip
+balle_x86
+resultats_banc.txt
+board.csv
+recon.bin
+__pycache__/

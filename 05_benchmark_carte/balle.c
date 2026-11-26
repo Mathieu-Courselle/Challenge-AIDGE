@@ -19,6 +19,7 @@
 #include <stdint.h>
 #include <time.h>
 #include <pthread.h>
+#include "metriques.h"
 #ifdef __ARM_NEON
 #include <arm_neon.h>
 #else
@@ -330,9 +331,9 @@ extern void gs_forward(const float *entree, float **sortie);   /* M x4x4 (CHW) -
 /* ---- chemin int8 : poids et entrees 8 bits (QAT), accumulation 32 bits, GDN en flottant ----
    Calcul identique a la "fausse quantification" de affiner_qat.py :
    sortie = biais + (somme entree_int8 * poids_int8) * (echelle_entree * echelle_poids[canal]) */
-typedef struct { int8_t *w, *wk; float *sc; float inv; int cin, cinp, cout; } qlayer_t;
+typedef struct { int8_t *w, *wk; float *sc; float inv; float *invc; int cin, cinp, cout; } qlayer_t;   /* invc : 1/echelle par canal d'entree (fichier QI8B) */
 static qlayer_t ql[8];
-static int Q8 = 0;
+static int Q8 = 0;    /* 0 = float | 1 = int8 par couche (QI8A, 8 couches) | 2 = int8 par canal d'entree (QI8B : g_a couches 1 a 3 ; conv0 et g_s en flottant) */
 static int KS8 = 1;   /* 1 = noyau 8 bits (vmull.s8 + vpadal), 0 = noyau 16 bits (vmlal.s16) ; BALLE_KERNEL=s16 pour l'ancien */
 static int8_t *pad0q, *p1q, *p2q, *p3q, *q0q, *q1q, *q2q, *q3q;
 
@@ -340,19 +341,26 @@ static void load_int8(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "impossible d'ouvrir %s\n", path); exit(1); }
     char mg[4]; int32_t n;
-    if (fread(mg, 1, 4, f) != 4 || memcmp(mg, "QI8A", 4) || fread(&n, 4, 1, f) != 1 || n != 8) { fprintf(stderr, "fichier int8 invalide\n"); exit(1); }
-    for (int i = 0; i < 8; i++) {
+    if (fread(mg, 1, 4, f) != 4 || fread(&n, 4, 1, f) != 1) { fprintf(stderr, "fichier int8 invalide\n"); exit(1); }
+    const int pc = !memcmp(mg, "QI8B", 4);                 /* par canal : n = 3 couches (g_a 1 a 3) */
+    if (!pc && !(!memcmp(mg, "QI8A", 4) && n == 8)) { fprintf(stderr, "fichier int8 invalide\n"); exit(1); }
+    if (pc && n != 3) { fprintf(stderr, "QI8B : 3 couches attendues\n"); exit(1); }
+    for (int k = 0; k < n; k++) {
+        const int i = pc ? k + 1 : k;                      /* indice de couche : 0..3 encodeur, 4..7 decodeur */
         int32_t h[3];
-        if (fread(h, 4, 3, f) != 3 || fread(&ql[i].inv, 4, 1, f) != 1) { fprintf(stderr, "fichier int8 tronque\n"); exit(1); }
+        if (fread(h, 4, 3, f) != 3) { fprintf(stderr, "fichier int8 tronque\n"); exit(1); }
+        if (pc) { ql[i].invc = readf(f, h[1]); ql[i].inv = 0; }
+        else if (fread(&ql[i].inv, 4, 1, f) != 1) { fprintf(stderr, "fichier int8 tronque\n"); exit(1); }
         const layer_t *L = i < 4 ? &ga[i] : &gs[i - 4];
         if (h[0] != L->cin || h[2] != L->cout || h[1] % 4 || h[1] < h[0]) { fprintf(stderr, "couche %d : dimensions int8 incoherentes avec weights.bin\n", i); exit(1); }
         if (h[2] % 8) { fprintf(stderr, "couche %d : sorties non multiples de 8\n", i); exit(1); }
+        if (pc && h[1] % 8) { fprintf(stderr, "couche %d : entrees non multiples de 8\n", i); exit(1); }
         ql[i].cin = h[0]; ql[i].cinp = h[1]; ql[i].cout = h[2];
         ql[i].sc = readf(f, h[2]);
         size_t nw = (size_t)K * K * h[1] * h[2];
         ql[i].w = xmalloc(nw);
         if (fread(ql[i].w, 1, nw, f) != nw) { fprintf(stderr, "fichier int8 tronque\n"); exit(1); }
-        for (size_t k = 0; k < nw; k++) if (ql[i].w[k] == -128) KS8 = 0;   /* le noyau 8 bits suppose des poids dans [-127, 127] */
+        for (size_t j = 0; j < nw; j++) if (ql[i].w[j] == -128) KS8 = 0;   /* le noyau 8 bits suppose des poids dans [-127, 127] */
         /* reorganisation pour le noyau 8 bits : par prise (ky,kx), par bloc de 8 sorties, par groupe de 4 entrees,
            32 octets = 4 vecteurs de 8 : [paire A, sorties 0-3], [A, sorties 4-7], [paire B, 0-3], [B, 4-7] ;
            dans un vecteur, case l = (sortie l/2, entree l%2 de la paire) */
@@ -366,11 +374,13 @@ static void load_int8(const char *path) {
         }
     }
     fclose(f);
-    pad0q = xmalloc((size_t)68 * 68 * 4);
     p1q = xmalloc((size_t)36 * 36 * N); p2q = xmalloc((size_t)20 * 20 * N); p3q = xmalloc((size_t)12 * 12 * N);
-    q0q = xmalloc((size_t)6 * 6 * M);
-    q1q = xmalloc((size_t)10 * 10 * N); q2q = xmalloc((size_t)18 * 18 * N); q3q = xmalloc((size_t)34 * 34 * N);
-    Q8 = 1;
+    if (!pc) {
+        pad0q = xmalloc((size_t)68 * 68 * 4);
+        q0q = xmalloc((size_t)6 * 6 * M);
+        q1q = xmalloc((size_t)10 * 10 * N); q2q = xmalloc((size_t)18 * 18 * N); q3q = xmalloc((size_t)34 * 34 * N);
+    }
+    Q8 = pc ? 2 : 1;
 }
 
 /* ces fonctions sont des macros : les accumulateurs restent dans des registres NEON */
@@ -498,6 +508,26 @@ static void pad_quant(const float *src, int h, int w, int c, int p, int8_t *dst,
     }
     PROF_END(P_PAD);
 }
+/* idem avec une echelle par canal (inv[c], c = canal NHWC) : N est un multiple de 8, donc 8 valeurs consecutives ont des canaux consecutifs */
+static void pad_quant_pc(const float *src, int h, int w, int c, int p, int8_t *dst, const float *invc) {
+    PROF_BEGIN;
+    const int wp = w + 2 * p;
+    const float32x4_t magic = vdupq_n_f32(12582912.0f);
+    const int32x4_t hi = vdupq_n_s32(127), lo = vdupq_n_s32(-127);
+    memset(dst, 0, (size_t)(h + 2 * p) * wp * c);
+    for (int y = 0; y < h; y++) {
+        const float *s = src + (size_t)y * w * c;
+        int8_t *d = dst + ((size_t)(y + p) * wp + p) * c;
+        for (int px = 0; px < w; px++)
+            for (int k = 0; k < c; k += 8) {
+                const float *sk = s + (size_t)px * c + k;
+                int32x4_t i0 = vmaxq_s32(vminq_s32(vcvtq_s32_f32(vsubq_f32(vaddq_f32(vmulq_f32(vld1q_f32(sk), vld1q_f32(invc + k)), magic), magic)), hi), lo);
+                int32x4_t i1 = vmaxq_s32(vminq_s32(vcvtq_s32_f32(vsubq_f32(vaddq_f32(vmulq_f32(vld1q_f32(sk + 4), vld1q_f32(invc + k + 4)), magic), magic)), hi), lo);
+                vst1_s8(d + (size_t)px * c + k, vmovn_s16(vcombine_s16(vmovn_s32(i0), vmovn_s32(i1))));
+            }
+    }
+    PROF_END(P_PAD);
+}
 static int8_t q8(float v, float inv) { long r = lrintf(v * inv); return (int8_t)(r > 127 ? 127 : (r < -127 ? -127 : r)); }
 
 /* ---- buffers de travail ---- */
@@ -558,6 +588,18 @@ static int encode_image(const uint8_t *img, uint8_t *out, int32_t *sym) {
     for (int c = 0; c < M; c++) for (int p = 0; p < 16; p++)
         sym[c * 16 + p] = (int32_t)nearbyintf(yo[c * 16 + p] - medians[c]);
 #else
+    if (Q8 == 2) {   /* conv0 en flottant (entree exacte), couches 1 a 3 en int8 par canal d'entree */
+        memset(pad0, 0, (size_t)68 * 68 * 3 * 4);
+        for (int y = 0; y < IMG; y++) for (int x = 0; x < IMG; x++) for (int c = 0; c < 3; c++)
+            pad0[((size_t)(y + 2) * 68 + x + 2) * 3 + c] = img[((size_t)y * IMG + x) * 3 + c] / 255.0f;
+        conv_s2(pad0, &ga[0], 64, 64, a1); gdn(a1, &gda[0], 32 * 32, 0); pad_quant_pc(a1, 32, 32, N, 2, p1q, ql[1].invc);
+        convq(p1q, &ga[1], &ql[1], 32, 32, a2);   gdn(a2, &gda[1], 16 * 16, 0); pad_quant_pc(a2, 16, 16, N, 2, p2q, ql[2].invc);
+        convq(p2q, &ga[2], &ql[2], 16, 16, a3);   gdn(a3, &gda[2], 8 * 8, 0);   pad_quant_pc(a3, 8, 8, N, 2, p3q, ql[3].invc);
+        convq(p3q, &ga[3], &ql[3], 8, 8, yq);
+        for (int c = 0; c < M; c++) for (int p = 0; p < 16; p++)
+            sym[c * 16 + p] = (int32_t)nearbyintf(yq[(size_t)p * M + c] - medians[c]);
+        return entropy_encode(sym, out, 1 << 16);
+    }
     if (Q8) {
         memset(pad0q, 0, (size_t)68 * 68 * 4);
         for (int y = 0; y < IMG; y++) for (int x = 0; x < IMG; x++) for (int c = 0; c < 3; c++)
@@ -594,7 +636,7 @@ static void decode_image(const uint8_t *buf, int32_t *sym) {
     gs_forward(yin, &xo);
     for (int p = 0; p < IMG * IMG; p++) for (int c = 0; c < 3; c++) xhat[(size_t)p * 8 + c] = xo[(size_t)c * IMG * IMG + p];
 #else
-    if (Q8) {
+    if (Q8 == 1) {
         memset(q0q, 0, (size_t)6 * 6 * M);
         for (int p = 0; p < 16; p++) for (int c = 0; c < M; c++)
             q0q[((size_t)((p / 4) + 1) * 6 + (p % 4) + 1) * M + c] = q8((float)sym[c * 16 + p] + medians[c], ql[4].inv);
@@ -649,6 +691,8 @@ int main(int argc, char **argv) {
     uint8_t *stream = xmalloc(1 << 16);
     int32_t *sym = xmalloc((size_t)M * 16 * 4), *sym2 = xmalloc((size_t)M * 16 * 4);
     double s_bytes = 0, s_psnr = 0, s_enc = 0, s_dec = 0; int rt_err = 0;
+    double c_psnr = 0, c_ss7 = 0, c_ssg = 0, c_p7 = 0, c_pg = 0, enc_max = 0;   /* metriques du concours (image reconstruite en 8 bits) */
+    uint8_t *rec8 = xmalloc((size_t)IMG * IMG * 3);
     double t_debut = now_ms();
     for (int i = 0; i < n; i++) {
         const uint8_t *img = imgs + (size_t)i * IMG * IMG * 3;
@@ -663,6 +707,12 @@ int main(int argc, char **argv) {
         }
         double mse = se / (IMG * IMG * 3); if (mse < 1e-10) mse = 1e-10;
         double psnr = -10 * log10(mse);
+        for (int p = 0; p < IMG * IMG; p++) for (int c = 0; c < 3; c++) {
+            float v = xhat[(size_t)p * 8 + c]; v = v < 0 ? 0 : (v > 1 ? 1 : v);
+            rec8[(size_t)p * 3 + c] = (uint8_t)(v * 255.0f + 0.5f);
+        }
+        { const double p8 = metr_psnr(img, rec8, IMG * IMG * 3), a7 = metr_ssim(img, rec8, IMG, IMG, 0), ag = metr_ssim(img, rec8, IMG, IMG, 1);
+          c_psnr += p8; c_ss7 += a7; c_ssg += ag; c_p7 += p8 * a7; c_pg += p8 * ag; if (t1 - t0 > enc_max) enc_max = t1 - t0; }
         fprintf(fo, "%d,%d,%.4f,%.3f,%.3f\n", i, nb, psnr, t1 - t0, t2 - t1);
         if (fr) {
             for (int p = 0; p < IMG * IMG; p++) for (int c = 0; c < 3; c++) {
@@ -700,6 +750,45 @@ int main(int argc, char **argv) {
     printf("%d images | octets moy %.1f | %.3f bpp | taux %.1f:1 | PSNR moy %.2f dB | compression %.1f ms | decompression %.1f ms | aller-retour entropique : %s\n",
            n, s_bytes / n, s_bytes / n * 8 / (IMG * IMG), IMG * IMG * 24 / (s_bytes / n * 8), s_psnr / n, s_enc / n, s_dec / n,
            rt_err ? "ERREUR" : "OK");
+    {   /* tableau des metriques du concours */
+        long np = 0; double kb_f32, kb_i8 = -1;
+        for (int i = 0; i < 4; i++) {
+            np += (long)K * K * ga[i].cin * ga[i].cout + ga[i].cout;
+            const int co = i == 3 ? 3 : gs[i].cout;                    /* la derniere couche du decodeur a 3 sorties reelles (8 avec le bourrage) */
+            np += (long)K * K * gs[i].cin * co + co;
+            if (i < 3) np += 2 * ((long)N * N + N);                    /* GDN : gamma et beta, encodeur et decodeur */
+        }
+        kb_f32 = np * 4.0 / 1024.0;
+        if (Q8 == 2) {   /* g_a couches 1 a 3 sur 1 octet par poids (+ echelles), le reste en float32 */
+            double o = np * 4.0;
+            for (int i = 1; i < 4; i++) o -= 3.0 * K * K * ga[i].cin * ga[i].cout - 4.0 * ga[i].cout;
+            kb_i8 = o / 1024.0;
+        } else if (Q8) {
+            double o = 0;
+            for (int i = 0; i < 8; i++) { const int co = i == 7 ? 3 : ql[i].cout; o += (double)K * K * ql[i].cin * co + 8.0 * co; }   /* poids 1 octet ; biais et echelles 4 octets */
+            o += 4.0 * 6 * ((double)N * N + N);                        /* GDN en float32 */
+            kb_i8 = o / 1024.0;
+        }
+        printf("\n==================== RESULTATS (%d images 64x64, mesures sur la carte) ====================\n", n);
+        printf("Configuration : codec balle.c | %s | %d fil(s) | GDN %s\n", Q8 == 2 ? "g_a int8 par canal (conv0 et g_s float)" : Q8 ? "poids int8 (QAT)" : "float32", NT, GDN_FAST ? "rapide" : "exacte");
+        printf("%-32s %-14s %s\n", "Metrique", "Valeur", "Ce qui est mesure");
+        printf("%-32s %-14s %s\n", "--------------------------------", "--------------", "------------------------------------------------------------");
+        char v[32];
+        snprintf(v, sizeof v, "%.3f s", s_enc / n / 1000.0);   printf("%-32s %-14s %s\n", "Duree de compression (moyenne)", v, "par image : image brute -> octets compresses (encodeur + codage rANS)");
+        snprintf(v, sizeof v, "%.3f s", enc_max / 1000.0);     printf("%-32s %-14s %s\n", "Duree de compression (maximum)", v, "idem, image la plus lente");
+        snprintf(v, sizeof v, "%.2f %%", 100.0 * s_bytes / n / (IMG * IMG * 3)); printf("%-32s %-14s %s\n", "Taux de compression", v, "octets compresses / 12288 octets (image brute 64x64x3), moyenne");
+        snprintf(v, sizeof v, "%.2f dB", c_psnr / n);          printf("%-32s %-14s %s\n", "PSNR", v, "image d'origine contre image decompressee (8 bits), moyenne");
+        snprintf(v, sizeof v, "%.4f", c_ss7 / n);              printf("%-32s %-14s %s\n", "SSIM (fenetre 7x7)", v, "idem, SSIM a fenetre uniforme 7x7 (reglage skimage), moyenne");
+        snprintf(v, sizeof v, "%.4f", c_ssg / n);              printf("%-32s %-14s %s\n", "SSIM (gaussienne 11x11)", v, "idem, SSIM a fenetre gaussienne 11x11 (reglage pytorch_msssim), moyenne");
+        snprintf(v, sizeof v, "%.2f", c_p7 / n);               printf("%-32s %-14s %s\n", "PSNR x SSIM (SSIM 7x7)", v, "moyenne sur les images du produit PSNR x SSIM");
+        snprintf(v, sizeof v, "%.2f", c_pg / n);               printf("%-32s %-14s %s\n", "PSNR x SSIM (SSIM gaussienne)", v, "moyenne sur les images du produit PSNR x SSIM");
+        snprintf(v, sizeof v, "%ld", np);                      printf("%-32s %-14s %s\n", "Nombre de parametres", v, "poids et biais des 8 convolutions + parametres GDN (hors tables d'entropie)");
+        snprintf(v, sizeof v, "%.0f kB", kb_f32);              printf("%-32s %-14s %s\n", "Memoire du modele (float32)", v, "parametres x 4 octets");
+        if (kb_i8 >= 0) { snprintf(v, sizeof v, "%.0f kB", kb_i8); printf("%-32s %-14s %s\n", "Memoire du modele (int8)", v, "poids int8 la ou applicable ; le reste, biais, echelles et GDN en float32"); }
+        else printf("%-32s %-14s %s\n", "Memoire du modele (int8)", "non mesuree", "lancer avec BALLE_INT8=int8.bin");
+        printf("Aller-retour entropique (octets -> symboles) : %s\n", rt_err ? "ERREUR" : "OK");
+        printf("==========================================================================================\n");
+    }
     if (PROF) {
         const char *nom[P_NB] = { "convolutions", "GDN", "bordures / quantification", "codage rANS" };
         printf("chronometrage par etape (ms par image, %d images)\n  %-28s %12s %14s\n", n, "etape", "compression", "decompression");
