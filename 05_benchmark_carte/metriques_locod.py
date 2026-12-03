@@ -55,6 +55,13 @@ def ssim(a, b, gauss):
     return float(np.mean(out))
 def psnr(a, b):
     m = float(np.mean((a.astype(np.float64) - b) ** 2)); return 100.0 if m < 1e-10 else 10 * math.log10(1.0 / m)
+def psnr_canaux(a, b):
+    """PSNR officiel : sur les uint8, PSNR de chaque canal R, V, B puis moyenne ; image identique : 360 dB (a, b dans [0, 1] issus d'uint8)."""
+    t = []
+    for ch in range(3):
+        m_ = float(np.mean((np.round(a[:, :, ch] * 255) - np.round(b[:, :, ch] * 255)) ** 2))
+        t.append(360.0 if m_ <= 0 else 10 * math.log10(255.0 ** 2 / m_))
+    return float(np.mean(t))
 def mesure(k, y192):
     """octets + qualite pour l'image k, a partir des 192 canaux de latents y192 (1,192,4,4)."""
     with torch.no_grad():
@@ -62,7 +69,7 @@ def mesure(k, y192):
         rec = net.g_s(torch.round(y192 - med) + med).clamp(0, 1)
     r8 = np.round(rec[0].permute(1, 2, 0).numpy() * 255.0).astype(np.uint8)
     a, b = ims[k] / 255.0, r8 / 255.0
-    return octets, psnr(a, b), ssim(a, b, False), ssim(a, b, True)
+    return octets, psnr(a, b), ssim(a, b, False), ssim(a, b, True), psnr_canaux(a, b)
 
 res = {"carte": [], "ref": []}
 for k in range(N):
@@ -71,8 +78,9 @@ for k in range(N):
     res["carte"].append(mesure(k, y))
     res["ref"].append(mesure(k, yref[k]))
 def moy(r):
-    a = np.array(r); b, p, s7, sg = a.mean(0)
-    return {"octets": b, "taux": 100 * b / 12288, "psnr": p, "s7": s7, "sg": sg, "p7": float((a[:, 1] * a[:, 2]).mean()), "pg": float((a[:, 1] * a[:, 3]).mean())}
+    a = np.array(r); b, p, s7, sg, pc = a.mean(0)
+    return {"octets": b, "taux": 100 * b / 12288, "psnr": p, "s7": s7, "sg": sg, "p7": float((a[:, 1] * a[:, 2]).mean()), "pg": float((a[:, 1] * a[:, 3]).mean()),
+            "pc": pc, "officiel": pc * sg, "variante": p * sg}
 C, R = moy(res["carte"]), moy(res["ref"])
 nd = np.mean([int((torch.round(torch.zeros(1, 192, 4, 4).index_copy(1, idx, torch.from_numpy(V[k].reshape(1, n, 4, 4)).float() - med[:, idx]) )
                   != torch.round(yref[k] - med)).sum()) for k in range(N)])
@@ -99,6 +107,9 @@ lig("Octets par image", "%.1f" % C["octets"], "%.1f" % R["octets"], "moyenne")
 lig("PSNR", "%.2f dB" % C["psnr"], "%.2f dB" % R["psnr"], "image d'origine contre image decodee par g_s de PyTorch (8 bits), moyenne")
 lig("SSIM (fenetre 7x7)", "%.4f" % C["s7"], "%.4f" % R["s7"], "SSIM a fenetre uniforme 7x7 (reglage skimage), moyenne")
 lig("SSIM (gaussienne 11x11)", "%.4f" % C["sg"], "%.4f" % R["sg"], "SSIM a fenetre gaussienne 11x11 (reglage pytorch_msssim), moyenne")
+lig("SCORE OFFICIEL PSNR x SSIM", "%.2f" % C["officiel"], "%.2f" % R["officiel"], "produit des moyennes : PSNR moyen (3 canaux, uint8) x SSIM gaussien moyen (pytorch_msssim, data_range 1)")
+lig("PSNR (moyenne des 3 canaux)", "%.2f dB" % C["pc"], "%.2f dB" % R["pc"], "PSNR de chaque canal RVB puis moyenne, moyenne sur les images")
+lig("Variante : PSNR global x SSIM", "%.2f" % C["variante"], "%.2f" % R["variante"], "produit des moyennes avec le PSNR calcule sur la MSE des 3 canaux reunis")
 lig("PSNR x SSIM (SSIM 7x7)", "%.2f" % C["p7"], "%.2f" % R["p7"], "moyenne sur les images du produit PSNR x SSIM")
 lig("PSNR x SSIM (SSIM gaussienne)", "%.2f" % C["pg"], "%.2f" % R["pg"], "moyenne sur les images du produit PSNR x SSIM")
 lig("Symboles differents de PyTorch", "%.1f / 3072" % nd, "0", "latents arrondis de la carte contre ceux de PyTorch, moyenne")

@@ -43,7 +43,7 @@ if [ -f $DATA/weights.bin ] && [ -f $DATA/images.bin ] && [ -f $DATA/ref.csv ] \
 else
   python3 -c "import torch, compressai" 2>/dev/null || { echo "torch / compressai introuvables : lance d'abord  source ~/venv-cai/bin/activate"; exit 1; }
   if [ "${QUAL:-3}" -ge 6 ]; then
-    python3 export_q8.py "$N" "$QUAL" "$DATA"      # qualite elevee : int8 par canal (int8.bin) ; dataset : ~/DataSet (RACINE=... pour changer)
+    python3 export_q8.py "$N" "$QUAL" "$DATA" "${RACINE:-$HOME/DataSet}"      # qualite elevee : int8 par canal (int8.bin) ; dataset : ~/DataSet (RACINE=... pour changer)
   else
     python3 export_for_board.py "$N" "${QUAL:-3}" "$DATA"
   fi

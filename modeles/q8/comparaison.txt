@@ -5,10 +5,10 @@ octets moyens                         1086.5          1084.0
 bits par pixel                         2.122           2.117
 taux de compression                   11.3:1          11.3:1
 perte : PSNR moyen (dB)                37.61           37.61
-compression (ms/image)                   9.8           258.9
-decompression (ms/image)                10.5           905.5
+compression (ms/image)                  10.7           259.4
+decompression (ms/image)                11.8           908.5
 
 Carte_C contre PC :
   ecart de taille par image : moyen 2.5 octets, max 6
   ecart de PSNR par image   : moyen 0.005 dB, max 0.038 dB
-  compression x26 plus lente, decompression x86 plus lente
+  compression x24 plus lente, decompression x77 plus lente

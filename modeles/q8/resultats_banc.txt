@@ -3,58 +3,61 @@ noyaux int8 : int8.bin | produit : 8 bits (vmull.s8 + vpadal)
 encodeur : implementation de reference (balle.c)
 decodeur : implementation de reference (balle.c)
 VERIF image 0 : 1 symboles differents sur 5120 | ecart max image reconstruite 4.31e-03
-  image 5/200 | 7 s ecoulees | reste environ 260 s | derniere : 1299 octets, 38.91 dB
-  image 10/200 | 13 s ecoulees | reste environ 252 s | derniere : 484 octets, 42.69 dB
-  image 15/200 | 20 s ecoulees | reste environ 245 s | derniere : 1668 octets, 33.80 dB
+  image 5/200 | 7 s ecoulees | reste environ 258 s | derniere : 1299 octets, 38.91 dB
+  image 10/200 | 13 s ecoulees | reste environ 251 s | derniere : 484 octets, 42.69 dB
+  image 15/200 | 20 s ecoulees | reste environ 244 s | derniere : 1668 octets, 33.80 dB
   image 20/200 | 26 s ecoulees | reste environ 238 s | derniere : 563 octets, 39.13 dB
   image 25/200 | 33 s ecoulees | reste environ 231 s | derniere : 499 octets, 43.01 dB
-  image 30/200 | 40 s ecoulees | reste environ 224 s | derniere : 1091 octets, 35.68 dB
+  image 30/200 | 40 s ecoulees | reste environ 225 s | derniere : 1091 octets, 35.68 dB
   image 35/200 | 46 s ecoulees | reste environ 218 s | derniere : 707 octets, 40.62 dB
   image 40/200 | 53 s ecoulees | reste environ 211 s | derniere : 610 octets, 39.57 dB
-  image 45/200 | 59 s ecoulees | reste environ 204 s | derniere : 850 octets, 37.74 dB
+  image 45/200 | 59 s ecoulees | reste environ 205 s | derniere : 850 octets, 37.74 dB
   image 50/200 | 66 s ecoulees | reste environ 198 s | derniere : 1063 octets, 40.61 dB
-  image 55/200 | 73 s ecoulees | reste environ 191 s | derniere : 395 octets, 42.80 dB
+  image 55/200 | 73 s ecoulees | reste environ 192 s | derniere : 395 octets, 42.80 dB
   image 60/200 | 79 s ecoulees | reste environ 185 s | derniere : 587 octets, 40.47 dB
   image 65/200 | 86 s ecoulees | reste environ 178 s | derniere : 1466 octets, 36.56 dB
-  image 70/200 | 92 s ecoulees | reste environ 171 s | derniere : 1771 octets, 34.32 dB
+  image 70/200 | 92 s ecoulees | reste environ 172 s | derniere : 1771 octets, 34.32 dB
   image 75/200 | 99 s ecoulees | reste environ 165 s | derniere : 1548 octets, 37.06 dB
-  image 80/200 | 106 s ecoulees | reste environ 158 s | derniere : 852 octets, 37.95 dB
+  image 80/200 | 106 s ecoulees | reste environ 159 s | derniere : 852 octets, 37.95 dB
   image 85/200 | 112 s ecoulees | reste environ 152 s | derniere : 827 octets, 37.18 dB
   image 90/200 | 119 s ecoulees | reste environ 145 s | derniere : 705 octets, 38.55 dB
-  image 95/200 | 125 s ecoulees | reste environ 138 s | derniere : 1047 octets, 37.68 dB
+  image 95/200 | 126 s ecoulees | reste environ 139 s | derniere : 1047 octets, 37.68 dB
   image 100/200 | 132 s ecoulees | reste environ 132 s | derniere : 530 octets, 41.01 dB
-  image 105/200 | 138 s ecoulees | reste environ 125 s | derniere : 710 octets, 40.06 dB
+  image 105/200 | 139 s ecoulees | reste environ 126 s | derniere : 710 octets, 40.06 dB
   image 110/200 | 145 s ecoulees | reste environ 119 s | derniere : 501 octets, 43.21 dB
   image 115/200 | 152 s ecoulees | reste environ 112 s | derniere : 503 octets, 40.98 dB
-  image 120/200 | 158 s ecoulees | reste environ 105 s | derniere : 822 octets, 40.82 dB
+  image 120/200 | 159 s ecoulees | reste environ 106 s | derniere : 822 octets, 40.82 dB
   image 125/200 | 165 s ecoulees | reste environ 99 s | derniere : 643 octets, 38.43 dB
-  image 130/200 | 171 s ecoulees | reste environ 92 s | derniere : 597 octets, 41.44 dB
+  image 130/200 | 172 s ecoulees | reste environ 92 s | derniere : 597 octets, 41.44 dB
   image 135/200 | 178 s ecoulees | reste environ 86 s | derniere : 528 octets, 40.82 dB
   image 140/200 | 185 s ecoulees | reste environ 79 s | derniere : 1586 octets, 30.06 dB
-  image 145/200 | 191 s ecoulees | reste environ 73 s | derniere : 1284 octets, 34.39 dB
+  image 145/200 | 192 s ecoulees | reste environ 73 s | derniere : 1284 octets, 34.39 dB
   image 150/200 | 198 s ecoulees | reste environ 66 s | derniere : 363 octets, 45.56 dB
-  image 155/200 | 204 s ecoulees | reste environ 59 s | derniere : 1017 octets, 36.65 dB
+  image 155/200 | 205 s ecoulees | reste environ 59 s | derniere : 1017 octets, 36.65 dB
   image 160/200 | 211 s ecoulees | reste environ 53 s | derniere : 821 octets, 39.55 dB
   image 165/200 | 218 s ecoulees | reste environ 46 s | derniere : 1579 octets, 34.10 dB
-  image 170/200 | 224 s ecoulees | reste environ 40 s | derniere : 667 octets, 39.55 dB
+  image 170/200 | 225 s ecoulees | reste environ 40 s | derniere : 667 octets, 39.55 dB
   image 175/200 | 231 s ecoulees | reste environ 33 s | derniere : 1050 octets, 39.71 dB
-  image 180/200 | 237 s ecoulees | reste environ 26 s | derniere : 1156 octets, 35.93 dB
-  image 185/200 | 244 s ecoulees | reste environ 20 s | derniere : 686 octets, 41.22 dB
-  image 190/200 | 250 s ecoulees | reste environ 13 s | derniere : 780 octets, 38.49 dB
-  image 195/200 | 257 s ecoulees | reste environ 7 s | derniere : 591 octets, 40.06 dB
+  image 180/200 | 238 s ecoulees | reste environ 26 s | derniere : 1156 octets, 35.93 dB
+  image 185/200 | 245 s ecoulees | reste environ 20 s | derniere : 686 octets, 41.22 dB
+  image 190/200 | 251 s ecoulees | reste environ 13 s | derniere : 780 octets, 38.49 dB
+  image 195/200 | 258 s ecoulees | reste environ 7 s | derniere : 591 octets, 40.06 dB
   image 200/200 | 264 s ecoulees | reste environ 0 s | derniere : 1543 octets, 35.37 dB
-200 images | octets moy 1084.0 | 2.117 bpp | taux 11.3:1 | PSNR moy 37.61 dB | compression 258.9 ms | decompression 905.5 ms | aller-retour entropique : OK
+200 images | octets moy 1084.0 | 2.117 bpp | taux 11.3:1 | PSNR moy 37.61 dB | compression 259.4 ms | decompression 908.5 ms | aller-retour entropique : OK
 
 ==================== RESULTATS (200 images 64x64, mesures sur la carte) ====================
 Configuration : codec balle.c | g_a int8 par canal (conv0 et g_s float) | 2 fil(s) | GDN rapide
 Metrique                         Valeur         Ce qui est mesure
 -------------------------------- -------------- ------------------------------------------------------------
 Duree de compression (moyenne)   0.259 s        par image : image brute -> octets compresses (encodeur + codage rANS)
-Duree de compression (maximum)   0.270 s        idem, image la plus lente
+Duree de compression (maximum)   0.269 s        idem, image la plus lente
 Taux de compression              8.82 %         octets compresses / 12288 octets (image brute 64x64x3), moyenne
 PSNR                             37.56 dB       image d'origine contre image decompressee (8 bits), moyenne
 SSIM (fenetre 7x7)               0.9429         idem, SSIM a fenetre uniforme 7x7 (reglage skimage), moyenne
 SSIM (gaussienne 11x11)          0.9409         idem, SSIM a fenetre gaussienne 11x11 (reglage pytorch_msssim), moyenne
+SCORE OFFICIEL PSNR x SSIM       35.49          produit des moyennes : PSNR moyen (3 canaux, uint8) x SSIM gaussien moyen (pytorch_msssim, data_range 1)
+PSNR (moyenne des 3 canaux)      37.72 dB       PSNR de chaque canal RVB puis moyenne, moyenne sur les images
+Variante : PSNR global x SSIM    35.34          produit des moyennes avec le PSNR calcule sur la MSE des 3 canaux reunis
 PSNR x SSIM (SSIM 7x7)           35.47          moyenne sur les images du produit PSNR x SSIM
 PSNR x SSIM (SSIM gaussienne)    35.40          moyenne sur les images du produit PSNR x SSIM
 Nombre de parametres             7011011        poids et biais des 8 convolutions + parametres GDN (hors tables d'entropie)
@@ -64,8 +67,8 @@ Aller-retour entropique (octets -> symboles) : OK
 ==========================================================================================
 chronometrage par etape (ms par image, 200 images)
   etape                         compression  decompression
-  convolutions                        184.2          831.5
-  GDN                                  68.8           68.8
-  bordures / quantification             3.8            3.8
-  codage rANS                           1.1            1.3
-  total mesure                        257.9          905.2   (reste : 0.9 / 0.2 ms hors etapes mesurees)
+  convolutions                        184.1          833.6
+  GDN                                  69.5           69.6
+  bordures / quantification             3.7            3.8
+  codage rANS                           1.1            1.2
+  total mesure                        258.4          908.2   (reste : 0.9 / 0.2 ms hors etapes mesurees)

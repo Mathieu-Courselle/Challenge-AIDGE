@@ -16,6 +16,19 @@ static double metr_psnr(const uint8_t *a, const uint8_t *b, int n) {
     return mse < 1e-10 ? 100.0 : -10.0 * log10(mse);
 }
 
+/* PSNR officiel du concours (reponse des organisateurs, 2026-12) : sur les uint8, PSNR de chaque canal R, V, B puis moyenne des 3 ;
+   image identique : plafonne a 360 dB. */
+static double metr_psnr_canaux(const uint8_t *a, const uint8_t *b, int npix) {
+    double tot = 0;
+    for (int c = 0; c < 3; c++) {
+        double se = 0;
+        for (int i = 0; i < npix; i++) { double d = (double)a[i * 3 + c] - (double)b[i * 3 + c]; se += d * d; }
+        double mse = se / npix;
+        tot += mse <= 0 ? 360.0 : 10.0 * log10(255.0 * 255.0 / mse);
+    }
+    return tot / 3.0;
+}
+
 static double metr_ssim(const uint8_t *a, const uint8_t *b, int w, int h, int gauss) {
     const int ws = gauss ? 11 : 7;
     double k[11][11];

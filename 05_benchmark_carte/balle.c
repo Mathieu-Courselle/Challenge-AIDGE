@@ -691,7 +691,7 @@ int main(int argc, char **argv) {
     uint8_t *stream = xmalloc(1 << 16);
     int32_t *sym = xmalloc((size_t)M * 16 * 4), *sym2 = xmalloc((size_t)M * 16 * 4);
     double s_bytes = 0, s_psnr = 0, s_enc = 0, s_dec = 0; int rt_err = 0;
-    double c_psnr = 0, c_ss7 = 0, c_ssg = 0, c_p7 = 0, c_pg = 0, enc_max = 0;   /* metriques du concours (image reconstruite en 8 bits) */
+    double c_psc = 0, c_psnr = 0, c_ss7 = 0, c_ssg = 0, c_p7 = 0, c_pg = 0, enc_max = 0;   /* metriques du concours (image reconstruite en 8 bits) */
     uint8_t *rec8 = xmalloc((size_t)IMG * IMG * 3);
     double t_debut = now_ms();
     for (int i = 0; i < n; i++) {
@@ -712,7 +712,7 @@ int main(int argc, char **argv) {
             rec8[(size_t)p * 3 + c] = (uint8_t)(v * 255.0f + 0.5f);
         }
         { const double p8 = metr_psnr(img, rec8, IMG * IMG * 3), a7 = metr_ssim(img, rec8, IMG, IMG, 0), ag = metr_ssim(img, rec8, IMG, IMG, 1);
-          c_psnr += p8; c_ss7 += a7; c_ssg += ag; c_p7 += p8 * a7; c_pg += p8 * ag; if (t1 - t0 > enc_max) enc_max = t1 - t0; }
+          c_psc += metr_psnr_canaux(img, rec8, IMG * IMG); c_psnr += p8; c_ss7 += a7; c_ssg += ag; c_p7 += p8 * a7; c_pg += p8 * ag; if (t1 - t0 > enc_max) enc_max = t1 - t0; }
         fprintf(fo, "%d,%d,%.4f,%.3f,%.3f\n", i, nb, psnr, t1 - t0, t2 - t1);
         if (fr) {
             for (int p = 0; p < IMG * IMG; p++) for (int c = 0; c < 3; c++) {
@@ -780,6 +780,9 @@ int main(int argc, char **argv) {
         snprintf(v, sizeof v, "%.2f dB", c_psnr / n);          printf("%-32s %-14s %s\n", "PSNR", v, "image d'origine contre image decompressee (8 bits), moyenne");
         snprintf(v, sizeof v, "%.4f", c_ss7 / n);              printf("%-32s %-14s %s\n", "SSIM (fenetre 7x7)", v, "idem, SSIM a fenetre uniforme 7x7 (reglage skimage), moyenne");
         snprintf(v, sizeof v, "%.4f", c_ssg / n);              printf("%-32s %-14s %s\n", "SSIM (gaussienne 11x11)", v, "idem, SSIM a fenetre gaussienne 11x11 (reglage pytorch_msssim), moyenne");
+        snprintf(v, sizeof v, "%.2f", (c_psc / n) * (c_ssg / n)); printf("%-32s %-14s %s\n", "SCORE OFFICIEL PSNR x SSIM", v, "produit des moyennes : PSNR moyen (3 canaux, uint8) x SSIM gaussien moyen (pytorch_msssim, data_range 1)");
+        snprintf(v, sizeof v, "%.2f dB", c_psc / n);           printf("%-32s %-14s %s\n", "PSNR (moyenne des 3 canaux)", v, "PSNR de chaque canal RVB puis moyenne, moyenne sur les images");
+        snprintf(v, sizeof v, "%.2f", (c_psnr / n) * (c_ssg / n)); printf("%-32s %-14s %s\n", "Variante : PSNR global x SSIM", v, "produit des moyennes avec le PSNR calcule sur la MSE des 3 canaux reunis");
         snprintf(v, sizeof v, "%.2f", c_p7 / n);               printf("%-32s %-14s %s\n", "PSNR x SSIM (SSIM 7x7)", v, "moyenne sur les images du produit PSNR x SSIM");
         snprintf(v, sizeof v, "%.2f", c_pg / n);               printf("%-32s %-14s %s\n", "PSNR x SSIM (SSIM gaussienne)", v, "moyenne sur les images du produit PSNR x SSIM");
         snprintf(v, sizeof v, "%ld", np);                      printf("%-32s %-14s %s\n", "Nombre de parametres", v, "poids et biais des 8 convolutions + parametres GDN (hors tables d'entropie)");
