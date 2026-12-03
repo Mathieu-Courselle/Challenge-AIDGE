@@ -1,0 +1,103 @@
+
+<h2 class="chap" id="aE">Annexe E — Journaux des mesures sur la carte</h2>
+<p>Extraits des sorties du programme sur la PYNQ-Z2, version par version (première image du passage, puis moyennes quand plusieurs images ont été mesurées). Les lignes de trace internes de LoCod sont omises.</p>
+
+<h3>Version 1 — premier portage LoCod (4 accélérateurs v1), 3 passages</h3>
+<pre>A. flottant, tout CPU (= Aidge)    :   537.1 ms
+B. int8, convolutions CPU seul     :   312.5 ms  (conv0+GDN   78.7 ms | conv2/4/6  233.8 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   389.2 ms  (conv0+GDN   77.1 ms | conv2/4/6  312.1 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :   250.8 ms  (conv0+GDN   76.1 ms | conv2/4/6  174.6 ms, tuiles CPU  94 / FPGA  70)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.301, symboles differents 3 / 848
+Verification : OK
+--- passage 2 : A 535.7 | B 312.3 | C 387.6 | D 251.6 (tuiles CPU 97 / FPGA 67)
+--- passage 3 : A 535.7 | B 312.6 | C 389.1 | D 249.0 (tuiles CPU 94 / FPGA 70)</pre>
+
+<h3>Version 2 — cache, quantification NEON, tuile vld2</h3>
+<pre>A. flottant, tout CPU (= Aidge)    :   377.8 ms
+B. int8, convolutions CPU seul     :   148.2 ms  (conv0+GDN   45.5 ms | conv2/4/6  102.7 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   355.3 ms  (conv0+GDN   43.5 ms | conv2/4/6  311.8 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :   154.6 ms  (conv0+GDN   43.2 ms | conv2/4/6  111.4 ms, tuiles CPU 126 / FPGA  38)
+--- Diagnostic
+coeurs en ligne : 2 | fils : noyaux 2, tuiles CPU 2
+A sur 1 fil : 735.6 ms | B sur 1 fil : 281.7 ms (conv0+GDN 81.7, conv2/4/6 200.1)
+conv2/conv4/conv6 : B 80.1/19.8/2.8 ms | C 212.0/77.8/21.9 ms | D 78.3/23.3/9.8 ms
+C : preparation et copie des tuiles par le CPU 20.5 ms, attente du FPGA 270.4 ms
+int8 : B, C et D identiques bit a bit : OUI
+Verification : OK</pre>
+
+<h3>Version 3 — répartition adaptative</h3>
+<pre>A. flottant, tout CPU (= Aidge)    :   377.6 ms
+B. int8, convolutions CPU seul     :   137.4 ms  (conv0+GDN   45.8 ms | conv2/4/6   91.5 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   355.6 ms  (conv0+GDN   43.9 ms | conv2/4/6  311.7 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :   141.2 ms  (conv0+GDN   43.6 ms | conv2/4/6   97.6 ms, tuiles CPU 134 / FPGA  30)
+--- Diagnostic
+coeurs en ligne : 2 | fils : noyaux 2, tuiles CPU 2
+A sur 1 fil : 735.5 ms | B sur 1 fil : 264.0 ms (conv0+GDN 80.6, conv2/4/6 183.4)
+conv2/conv4/conv6 : B 71.3/17.8/2.5 ms | C 212.4/77.4/22.0 ms | D 70.9/24.2/2.5 ms
+C : preparation et copie des tuiles par le CPU 20.4 ms, attente du FPGA 270.3 ms
+B : conv0 23.1 ms, GDN 19.5 ms, quantification 3.3 ms
+duree d'une tuile : CPU 1.10 ms par fil (B) | FPGA 7.46 ms par accelerateur, 4 en parallele (C)
+int8 / flottant : ecart max 0.222, symboles differents 25 / 848
+Verification : OK</pre>
+
+<h3>Version 4 — int8 HWC, conv0 entier, banc FPGA (6 images)</h3>
+<pre>=== image 0
+A. flottant, tout CPU (= Aidge)    :   297.7 ms
+B. int8, convolutions CPU seul     :    79.3 ms  (conv0+GDN   27.2 ms | conv2/4/6   52.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, convolutions FPGA seul    :   327.4 ms  (conv0+GDN   24.9 ms | conv2/4/6  302.5 ms, tuiles CPU   0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    81.6 ms  (conv0+GDN   25.0 ms | conv2/4/6   56.6 ms, tuiles CPU 157 / FPGA   7)
+--- Diagnostic
+A sur 1 fil : 565.3 ms | B sur 1 fil : 145.9 ms (conv0+GDN 41.8, conv2/4/6 104.1)
+conv2/conv4/conv6 : B 40.0/10.5/1.5 ms | C 203.0/77.5/22.0 ms | D 44.8/10.2/1.6 ms
+C : preparation et copie des tuiles par le CPU 34.0 ms, attente du FPGA 247.5 ms
+B : conv0 5.1 ms, GDN 17.1 ms, quantification 4.9 ms
+duree d'une tuile : CPU 0.62 ms par fil (B) | FPGA 7.21 ms par accelerateur, 4 en parallele (C)
+banc FPGA (conv2) : 1 accelerateur seul 4.24 ms par tuile | 4 accelerateurs ensemble 6.95 ms pour 4 tuiles
+Temps moyens (6 images) : A 294.4 (293.5-297.7) | B 79.3 (79.2-79.5) | C 331.3 (326.3-335.8) | D 80.9 (78.9-81.6)
+Qualite (6 images) : PSNR PyTorch 25.14 dB | carte 25.09 dB | symboles differents 27.2 / 3072</pre>
+
+<h3>Version 5 — accélérateur v2, GDN rapide (6 images)</h3>
+<pre>=== image 0
+A. flottant, tout CPU (= Aidge)    :   296.9 ms
+B. int8, convolutions CPU seul     :    84.8 ms  (conv0+GDN   28.7 ms | conv2/4/6   56.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, conv2 sur FPGA seul       :   109.3 ms  (conv0+GDN   27.8 ms | conv2/4/6   81.5 ms, tuiles CPU  36 / FPGA 128)
+D. int8, conv2 sur FPGA + CPU      :    76.2 ms  (conv0+GDN   27.5 ms | conv2/4/6   48.8 ms, tuiles CPU 124 / FPGA  40)
+--- Diagnostic
+A sur 1 fil : 565.1 ms | B sur 1 fil : 155.6 ms (conv0+GDN 51.6, conv2/4/6 104.0)
+conv2/conv4/conv6 : B 39.8/14.8/1.5 ms | C 70.0/10.0/1.6 ms | D 35.8/11.2/1.7 ms
+C : preparation et copie des tuiles par le CPU 1.5 ms, attente du FPGA 63.7 ms
+B : conv0 5.3 ms, GDN + quantification 23.4 ms (GDN exact du mode A : 17.3 ms)
+GDN + quantification, couche 1 : version rapide (1/sqrt NEON) 16.03 ms | version exacte 30.97 ms -> rapide retenue
+duree d'une tache de 64 canaux : CPU 2.66 ms par fil (B) | FPGA 4.33 ms par accelerateur, 2 en parallele (C)
+chargement des poids de conv2 dans le FPGA (une fois) : 34.1 ms
+banc FPGA (conv2, tache de 64 canaux) : 1 accelerateur seul 3.83 ms | 2 accelerateurs ensemble 4.49 ms pour 2 taches
+Temps moyens (6 images) : A 294.0 (293.1-296.9) | B 80.8 (79.7-84.8) | C 109.0 (108.8-109.3) | D 74.2 (72.5-76.2)</pre>
+
+<h3>Version 6 — GDN corrigé, priorités (6 images)</h3>
+<pre>=== image 0
+A. flottant, tout CPU (= Aidge)    :   297.2 ms
+B. int8, convolutions CPU seul     :    72.0 ms  (conv0+GDN   20.5 ms | conv2/4/6   51.5 ms, tuiles CPU 164 / FPGA   0)
+C. int8, conv2 sur FPGA seul       :   101.0 ms  (conv0+GDN   19.5 ms | conv2/4/6   81.4 ms, tuiles CPU  36 / FPGA 128)
+D. int8, conv2 sur FPGA + CPU      :    65.6 ms  (conv0+GDN   19.4 ms | conv2/4/6   46.3 ms, tuiles CPU 124 / FPGA  40)
+Temps moyens (6 images) : A 294.0 (292.6-297.2) | B 71.9 (71.7-72.0) | C 101.2 (100.9-101.4) | D 65.1 (64.6-66.0)</pre>
+
+<h3>Version 7 — mode flux, première version</h3>
+<pre>=== une image seule (img4_0.png)
+A. flottant, tout CPU (= Aidge)    :   312.3 ms
+B. int8, convolutions CPU seul     :    74.9 ms  (conv0+GDN   20.8 ms | conv2/4/6   54.1 ms, tuiles CPU 164 / FPGA   0)
+C. int8, conv2 sur FPGA seul       :   101.4 ms  (conv0+GDN   20.0 ms | conv2/4/6   81.3 ms, tuiles CPU  36 / FPGA 128)
+D. int8, conv2 sur FPGA + CPU      :    65.2 ms  (conv0+GDN   20.1 ms | conv2/4/6   45.1 ms, tuiles CPU 120 / FPGA  44)
+E. int8, flux, FPGA en continu     :    70.1 ms par image (16 images a la chaine, tuiles conv2 CPU 160 / FPGA 1888)
+E : resultats identiques a D pour les 16 images : OUI
+=== flux de 20 images, passage 1 : 1554.2 ms au total, 77.7 ms par image (tuiles conv2 CPU 80 / FPGA 2480)
+=== flux de 20 images, passage 2 : 1550.4 ms au total, 77.5 ms par image (tuiles conv2 CPU 124 / FPGA 2436)
+=== flux de 20 images, passage 3 : 1554.2 ms au total, 77.7 ms par image (tuiles conv2 CPU 88 / FPGA 2472)
+Qualite (20 images) : PSNR PyTorch 29.44 dB | carte 29.42 dB | symboles differents 20.3 / 3072</pre>
+
+<h3>Circuits</h3>
+<pre>v1     : Timing OK (WNS = 0.037 ns) ; LUT 32029 (60.20 %) ; registres 20745 (19.50 %) ; BRAM 80 (57.14 %) ; DSP 12 (5.45 %)
+v2     : Timing OK (WNS = 0.167 ns) ; LUT 25582 (48.09 %) ; BRAM 136 (97.14 %) ; DSP 6 (2.73 %)
+150 MHz: ERREUR timing (WNS = -1.631 ns) ; clk_fpga_0 periode 6.666 ns (150.015 MHz) ; LUT 26091 (49.04 %)
+         chemin critique : Controller_i/_present_state_reg[67] -> ARRAY_1D_STD_BRAM.../ADDRARDADDR[6]
+         7.668 ns (logique 1.448 ns, routage 6.220 ns = 81 %), 8 niveaux de LUT</pre>

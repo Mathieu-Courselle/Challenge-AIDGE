@@ -1,0 +1,109 @@
+
+<!-- ============================================================ PHASE 1 -->
+<h2 class="chap" id="p1">Phase 1 — Optimisation du modèle dans Aidge et premier export Acetone</h2>
+<div class="phase"><div class="n">Phase 1</div><div class="tt">Supprimer ce qui ne sert à rien, sans toucher à la compression</div></div>
+<h3>1.1 Point de départ</h3>
+<p>Demande : utiliser <code>ga.onnx</code> dans Aidge, l'optimiser au maximum, puis l'exporter avec Acetone dans un nouveau dossier. Aidge couvre nativement tous les opérateurs du graphe (16 nœuds de calcul). Acetone n'étant installé nulle part, il a été installé dans <code>py_env_aidge</code> depuis le dépôt Eclipse, sans changer la version d'Aidge.</p>
+<h3>1.2 Analyse des poids</h3>
+<table class="num">
+<tr><th>Paramètre</th><th>Forme</th><th>Nuls</th><th>|w| &lt; 10<sup>−4</sup></th><th>Observation</th></tr>
+<tr><td>conv0</td><td>128×3×5×5</td><td>0 %</td><td>0,1 %</td><td>dense</td></tr>
+<tr><td>γ GDN 1</td><td>128×128</td><td>7,4 %</td><td>77,6 %</td><td>très creux</td></tr>
+<tr><td>conv2</td><td>128×128×5×5</td><td>0 %</td><td>0,1 %</td><td>dense</td></tr>
+<tr><td>γ GDN 3</td><td>128×128</td><td>8,7 %</td><td>64,2 %</td><td>très creux</td></tr>
+<tr><td>conv4</td><td>128×128×5×5</td><td>0 %</td><td>0,1 %</td><td>dense</td></tr>
+<tr><td>γ GDN 5</td><td>128×128</td><td>12,6 %</td><td>73,3 %</td><td>très creux</td></tr>
+<tr><td>conv6</td><td>192×128×5×5</td><td>0 %</td><td><b>71,7 %</b></td><td>canaux entiers quasi nuls</td></tr>
+</table>
+<h3>1.3 Élagage des canaux latents morts</h3>
+<p>Σ|w| par canal de sortie de conv6 : 139 canaux entre 0,057 et 0,071, 53 au-dessus de 1, rien entre les deux. Étude CompressAI sur 1 248 images de test : les 139 canaux donnent toujours le symbole 0 ; écart maximal au biais 9,2·10<sup>−5</sup> pour une marge de 0,4997. Ces canaux ne portent aucune information (phénomène connu des modèles à prior factorisé entraînés à bas débit). Ils sont retirés dans Aidge (producteurs de poids et de biais réduits à 53 lignes, attribut <code>out_channels</code> mis à jour) ; <code>canaux_latents.json</code> conserve la correspondance et les médianes.</p>
+<div class="box int"><b>Gain.</b> conv6 : −72 % de MAC ; paramètres 5,97 → 4,19 Mo ; 53 canaux à coder et transmettre au lieu de 192 ; compression identique.</div>
+<h3>1.4 Nettoyage du graphe et placement mémoire</h3>
+<p><code>remove_identity</code>, producteurs constants, repliement des constantes ; remplissage et convolution gardés dans <code>PaddedConv2D</code>. Le premier export réservait <b>6,29 Mo</b>, plus que la somme des tenseurs (3,44 Mo) : <code>generate_optimized_memory_info</code> d'Aidge 0.10 renvoie des octets, et <code>scheduler_export</code> d'Acetone 0.4 les multiplie par la taille du type. Correctif : <code>memoire_optimisee()</code> divise par 4. Résultat : 1,57 Mo.</p>
+<h3>1.5 Piste écartée : déplier le remplissage</h3>
+<p>Remplacer <code>PaddedConv2D</code> par <code>Pad</code> + <code>Conv2D</code> (<code>expand_metaops</code>) devait supprimer les tests de bord de la convolution d'Acetone. Résultat faux (écart 11) : le gabarit <code>Pad</code> d'Acetone 0.4 applique les marges aux axes N et C en 4 dimensions ; gain de temps négligeable. Abandonné.</p>
+<h3>1.6 Résultat de la phase</h3>
+<table class="num">
+<tr><th>Indicateur</th><th>Origine</th><th>Fin de phase 1</th></tr>
+<tr><td>Canaux latents</td><td>192</td><td>53</td></tr>
+<tr><td>Paramètres</td><td>5,97 Mo</td><td>4,19 Mo</td></tr>
+<tr><td>Mémoire de travail</td><td>3,44 Mo</td><td>1,57 Mo</td></tr>
+<tr><td>Temps PC (gabarit Acetone, -O3)</td><td>200 ms</td><td>≈ 97 ms (différence surtout due au gabarit inchangé et aux mesures)</td></tr>
+<tr><td>Export C / Aidge</td><td colspan="2">identique bit à bit</td></tr>
+</table>
+
+<!-- ============================================================ PHASE 2 -->
+<h2 class="chap" id="p2">Phase 2 — Premiers noyaux de convolution</h2>
+<div class="phase"><div class="n">Phase 2</div><div class="tt">Le gabarit de convolution d'Acetone est le goulot</div></div>
+<h3>2.1 Analyse du gabarit d'origine</h3>
+<p>Six boucles imbriquées ; dans la boucle la plus interne, trois tests pour savoir si le point lu tombe dans le remplissage ; chaque addition dépend de la précédente. Le compilateur ne peut pas vectoriser.</p>
+<pre>for c, m, n:  sum = bias[c]
+  for i, h, w:  ii = 2m+h; jj = 2n+w
+    if (ii &lt; 2 || jj &lt; 2) sum += 0*W  else if (dans l'image) sum += X*W  else if (...) sum += 0*W</pre>
+<h3>2.2 Étape 1 : bornes calculées à la génération</h3>
+<p>Pour chaque position (h, q) du noyau, le gabarit calcule à la génération les plages de lignes et colonnes de sortie dont le point d'entrée est dans l'image, et les écrit en constantes. Boucles réordonnées (sortie, entrée, position, pixels) : la boucle interne parcourt une ligne de sortie contiguë avec un poids constant. PC : 172 → 79 ms en <code>-O2</code>. Les termes de chaque sortie restant dans l'ordre d'Aidge, le résultat est identique bit à bit.</p>
+<h3>2.3 Étape 2 : 4 canaux de sortie à la fois</h3>
+<p>Chaque pixel d'entrée lu sert à 4 canaux. PC : 53 ms en <code>-O2</code>, <b>25 ms en <code>-O3</code></b> (97 ms avec le gabarit d'origine). 8 canaux à la fois : pas mieux, écarté.</p>
+<h3>2.4 Vérification de la vectorisation pour la carte</h3>
+<p>Compilation avec le SDK PetaLinux : <b>129 boucles vectorisées avec <code>-ffast-math</code>, 10 sans</b>. gcc n'utilise NEON pour le flottant que si l'on autorise des écarts à la norme IEEE (NEON met les dénormaux à zéro). Or LoCod compile en <code>-O2</code> sans possibilité d'ajouter d'option : cette constatation a conduit à la phase 3.</p>
+<h3>2.5 Mesures</h3>
+<table class="num">
+<tr><th>Version (PC, 1 cœur)</th><th>-O2</th><th>-O3</th><th>-O3 -march=native -ffast-math</th></tr>
+<tr><td>Gabarit Acetone d'origine</td><td>171,9</td><td>97,3</td><td>124,4</td></tr>
+<tr><td>Bornes à la génération</td><td>78,8</td><td>74,4</td><td>94,2</td></tr>
+<tr><td>Blocs de 4 canaux</td><td>52,7</td><td>25,0</td><td>20,0</td></tr>
+<tr><td>Blocs de 8 canaux</td><td>52,3</td><td>26,6</td><td>22,1</td></tr>
+</table>
+<p class="small">Temps en ms par image. Toutes les versions : écart 0 avec Aidge (1,1·10<sup>−5</sup> avec <code>-march=native</code>, à cause de la FMA).</p>
+<h3>2.6 Première documentation</h3>
+<p>Une documentation technique de 26 pages (v1.0, 6 novembre 2026) a décrit l'état atteint à la fin de la phase 4. Le présent document la remplace et la prolonge.</p>
+
+<!-- ============================================================ PHASE 3 -->
+<h2 class="chap" id="p3">Phase 3 — Deuxième passe Aidge et noyaux NEON pour le Cortex-A9</h2>
+<div class="phase"><div class="n">Phase 3</div><div class="tt">Optimiser pour la carte, pas pour le PC</div></div>
+<h3>3.1 Point de départ</h3>
+<p>Demande : optimiser pour la carte, en tenant compte du passage du code de sortie dans LoCod, et améliorer encore le modèle dans Aidge et le noyau. Contraintes établies en lisant LoCod et le SDK :</p>
+<ul>
+<li>programme CPU compilé en <code>-O2 -pipe -g</code> ;</li>
+<li>pas de libgomp sur la carte, donc pas d'OpenMP ; pthreads disponibles sans option d'édition de liens ;</li>
+<li>NEON flottant non vectorisé automatiquement en <code>-O2</code>.</li>
+</ul>
+<h3>3.2 Aidge : coefficients γ négligeables</h3>
+<table class="num">
+<tr><th>Seuil</th><th>γ conservés</th><th>Symboles différents / 3 833 856</th></tr>
+<tr><td>aucun</td><td>90,4 %</td><td>—</td></tr>
+<tr><td><b>10<sup>−6</sup></b></td><td><b>30,7 %</b></td><td><b>1</b></td></tr>
+<tr><td>10<sup>−5</sup></td><td>29,5 %</td><td>3</td></tr>
+<tr><td>3·10<sup>−5</sup></td><td>29,0 %</td><td>2</td></tr>
+<tr><td>10<sup>−4</sup></td><td>28,3 %</td><td>4</td></tr>
+<tr><td>3·10<sup>−4</sup></td><td>27,7 %</td><td>19</td></tr>
+<tr><td>10<sup>−3</sup></td><td>26,8 %</td><td>99</td></tr>
+<tr><td>3·10<sup>−3</sup></td><td>25,8 %</td><td>311</td></tr>
+<tr><td>relatif 10<sup>−3</sup></td><td>24,5 %</td><td>457</td></tr>
+<tr><td>relatif 10<sup>−2</sup></td><td>19,8 %</td><td>6 598</td></tr>
+<tr><td>relatif 3·10<sup>−2</sup></td><td>15,8 %</td><td>19 755</td></tr>
+<tr><td>relatif 10<sup>−1</sup></td><td>10,3 %</td><td>44 011</td></tr>
+</table>
+<p>Seuil retenu : 10<sup>−6</sup> (le symbole différent est au niveau du bruit d'arrondi ; la chaîne complète donne ensuite 0). GDN : 22 → 6 M MAC.</p>
+<h3>3.3 Aidge : fusion du GDN</h3>
+<p>Première requête <code>"Mul-&gt;Conv2D-&gt;Sqrt-&gt;Div"</code> : aucune correspondance, car <code>-&gt;</code> relie sortie 0 et entrée 0, alors que <code>Sqrt</code> alimente l'entrée 1 de <code>Div</code>. Requête correcte : <code>"Mul-&gt;Conv2D-&gt;Sqrt-0-1&gt;Div"</code>, 3 fusions. Nœuds créés anonymes, refusés par l'export : nommage par le script. Graphe : 16 → 7 nœuds ; mémoire 1,57 → 1,05 Mo (plus de tampons x² et β + γx²).</p>
+<h3>3.4 La bibliothèque noyaux_ga.h</h3>
+<ul>
+<li><b>NEON par intrinsics</b>, SSE2 sur PC, C portable sinon (macros <code>V_LD</code>, <code>V_LD2</code>, <code>V_MLA</code>…).</li>
+<li><b>2 fils</b> pthreads (<code>NB_THREADS</code>) : canaux de sortie partagés pour la convolution, pixels pour le GDN.</li>
+<li><b>Convolution</b> : un canal d'entrée à la fois recopié avec bords nuls dans un petit tampon, 4 canaux de sortie traités ensemble.</li>
+<li><b>GDN</b> : γ au format CSR, déclaré à Acetone par <code>register_metaop("GDN", …)</code> ; blocs de pixels, racine et division exactes.</li>
+<li><b>Bit à bit</b> : ordre des termes d'Aidge, VMLA non fusionnée, termes nuls sans effet.</li>
+</ul>
+<p>Première version : sur PC, 59 ms (1 fil, sans SIMD x86) ; ARM sous QEMU identique bit à bit. Deux corrections :</p>
+<ol>
+<li>chemin <b>SSE2</b> pour que le PC ne soit pas pénalisé ;</li>
+<li><b>8 accumulateurs</b> (4 canaux × 8 pixels) au lieu de 4 : sur Cortex-A9, <code>VMLA.F32</code> a une latence d'environ 9 cycles ; 4 chaînes indépendantes ne suffisent pas à occuper l'unité. GDN : blocs de 32 pixels, 8 accumulateurs.</li>
+</ol>
+<table class="num">
+<tr><th>noyaux_ga.h, PC</th><th>-O2, 1 fil</th><th>-O2, 2 fils</th><th>-O3, 1 fil</th><th>-O3, 2 fils</th></tr>
+<tr><td>sans SIMD x86, 4 accumulateurs</td><td>87,2</td><td>63,0</td><td>59,2</td><td>31,1</td></tr>
+<tr><td>SSE2, 8 accumulateurs</td><td>15,0</td><td>8,8</td><td>14,8</td><td><b>8,3</b></td></tr>
+</table>
+<h3>3.5 Résultat de la phase</h3>
+<p>Graphe à 7 nœuds, 1,05 Mo, compression identique (0 symbole différent sur 3,8 M), export identique bit à bit à Aidge sur PC et ARM, 8,3 ms sur PC. Le binaire ARM de l'export (<code>run_export_arm</code>) est compilé avec le SDK.</p>

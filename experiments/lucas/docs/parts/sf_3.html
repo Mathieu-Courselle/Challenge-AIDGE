@@ -1,0 +1,186 @@
+
+<!-- ======================================================== 6 -->
+<h2 class="chap" id="c6">6. L'accélérateur FPGA v2</h2>
+<h3>6.1 Rôle et principe</h3>
+<p>Deux accélérateurs identiques, <code>conv2_fpga_0</code> (canaux de sortie 0 à 63 de conv2) et <code>conv2_fpga_1</code> (64 à 127). Chacun garde <b>en permanence</b> les poids int8 de ses 64 canaux (64 × 128 × 25 = 204 800 octets) dans sa BRAM ; ils sont chargés une seule fois au démarrage du programme. Une <b>tâche</b> calcule 64 canaux de sortie sur une tuile de 4 × 4 pixels, à partir des 128 canaux d'une zone d'entrée de 11 × 11 pixels (noyau 5, pas 2 : 2·4 + 3 = 11).</p>
+<figure>
+<svg width="660" height="250" viewBox="0 0 660 250" font-family="Segoe UI,Arial" font-size="9.5">
+  <defs><marker id="m2" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#555"/></marker></defs>
+  <rect x="5" y="10" width="150" height="70" rx="5" fill="#fff4e0" stroke="#d08b16"/><text x="12" y="28" font-weight="bold">DDR (mémoire partagée)</text><text x="12" y="44">param_v2.x : 3 872 mots</text><text x="12" y="58">param_v2.w : 51 200 mots</text><text x="12" y="72">result_v2 : 1 024 mots</text>
+  <rect x="200" y="10" width="455" height="230" rx="6" fill="#eef8f1" stroke="#2e9a5b"/>
+  <text x="210" y="27" font-weight="bold" fill="#1d6b40">Accélérateur v2 (un par moitié de canaux)</text>
+  <rect x="215" y="38" width="120" height="50" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="222" y="55">entrée locale</text><text x="222" y="69">xe : mots pairs</text><text x="222" y="82">xo : mots impairs</text>
+  <rect x="350" y="38" width="290" height="80" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="358" y="55" font-weight="bold">8 banques de poids × 2 moitiés (16 mémoires)</text>
+  <text x="358" y="72">banque b : canaux o = 8j + b, j = 0..7</text><text x="358" y="88">e_b : mots pairs ; o_b : mots impairs</text><text x="358" y="104">3 200 mots chacune ; total 205 Ko, chargés une fois</text>
+  <rect x="215" y="130" width="425" height="60" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="222" y="148" font-weight="bold">Itération : 4 mots d'entrée × 8 canaux × 4 octets = 128 multiplications-accumulations</text>
+  <text x="222" y="165">s_b += DOT4(a0, e_b[w]) + DOT4(a1, e_b[w+1]) + DOT4(b0, o_b[w]) + DOT4(b1, o_b[w+1])</text>
+  <text x="222" y="181">16 pixels × 8 groupes × 25 positions × 8 itérations = 25 600 itérations par tâche</text>
+  <text x="215" y="210">Bambu (-O3, période visée 7 ns) : 196 857 cycles par tâche, ≈ 7,7 cycles par itération (16,6 MAC/cycle)</text>
+  <text x="215" y="226">Sur la carte : ≈ 2 ms de calcul + ≈ 1,9 ms de lecture de l'entrée en DDR (3,83 ms par tâche mesurés)</text>
+  <line x1="155" y1="40" x2="213" y2="60" stroke="#555" marker-end="url(#m2)"/>
+  <line x1="155" y1="62" x2="348" y2="78" stroke="#555" marker-end="url(#m2)"/>
+</svg>
+<figcaption>Figure 6.1 — Organisation interne d'un accélérateur v2.</figcaption>
+</figure>
+
+<h3>6.2 Interface LoCod</h3>
+<pre>struct param_v2  { int charger_poids; int x[X_MOTS]; int w[W_MOTS]; };   /* 220 292 octets */
+struct result_v2 { int acc[CA * OT * OT]; };                              /*   4 096 octets */
+void conv2_fpga_0(struct param_v2 *param, struct result_v2 *result);   /* canaux 0..63   */
+void conv2_fpga_1(struct param_v2 *param, struct result_v2 *result);   /* canaux 64..127 */</pre>
+<table>
+<tr><th>Champ</th><th>Format</th></tr>
+<tr><td><code>x</code></td><td>11 × 11 pixels, rangés pixel par pixel (ligne puis colonne), 32 mots par pixel ; le mot cw contient les canaux 4cw à 4cw+3 (octet de poids faible = canal 4cw). C'est exactement le contenu du tampon d'activations HWC du CPU : la préparation est une copie de 11 lignes de 1 408 octets.</td></tr>
+<tr><td><code>w</code></td><td>64 canaux × 25 positions × 32 mots (4 canaux d'entrée par mot), ordre [o][ky·5+kx][cw] : le tableau HWC des poids CPU, recopié tel quel.</td></tr>
+<tr><td><code>charger_poids</code></td><td>1 au premier appel (chargement des banques), 0 ensuite.</td></tr>
+<tr><td><code>acc</code></td><td>acc[o × 16 + p], o canal local (0..63), p = 4·oy + ox ; même disposition que la tuile CPU, par groupes de 16 canaux.</td></tr>
+</table>
+
+<h3>6.3 Code de l'accélérateur</h3>
+<p>Le corps est une macro (<code>CORPS_V2</code>) instanciée deux fois avec des mémoires distinctes (<code>MEMOIRES_V2(_a)</code>, <code>MEMOIRES_V2(_b)</code>), pour que chaque accélérateur ait les siennes aussi en logiciel (simulation, PC) ; les fonctions gardent une signature explicite.</p>
+<ol>
+<li><b>Copie de l'entrée</b> : 1 936 itérations lisant 2 mots en DDR et les écrivant dans <code>xe</code> / <code>xo</code>.</li>
+<li><b>Chargement des poids</b> (si <code>charger_poids</code>) : 8 groupes × 400 itérations, 16 lectures DDR chacune, réparties dans les 16 demi-banques.</li>
+<li><b>Calcul</b> : pour chaque pixel (16) et chaque groupe de 8 canaux (8), 8 accumulateurs <code>s0..s7</code> ; boucles sur ky, kx (25 positions) et sur les mots d'entrée par paires (8 itérations de 4 mots) ; écriture des 8 résultats.</li>
+</ol>
+<p>Pourquoi cette forme : Bambu n'effectue pas de pipelinage de boucle ; le débit vient donc du parallélisme interne d'une itération. Chaque mémoire BRAM ayant 2 ports, couper l'entrée et chaque banque en mots pairs et impairs permet 4 lectures par itération et par mémoire logique. Trois variantes ont été simulées au cycle près :</p>
+<table class="num">
+<tr><th>Variante (64 canaux × 16 pixels)</th><th>MAC / itération</th><th>Cycles de calcul</th><th>Cycles / itération</th></tr>
+<tr><td>1 mot d'entrée par itération</td><td>32</td><td>537 401</td><td>5,2</td></tr>
+<tr><td>2 mots (mémoires à 2 ports)</td><td>64</td><td>332 601</td><td>6,5</td></tr>
+<tr><td><b>4 mots (pairs / impairs) — retenue</b></td><td><b>128</b></td><td><b>196 857</b></td><td><b>7,7</b></td></tr>
+<tr><td><i>ancien accélérateur, 16 canaux</i></td><td><i>20</i></td><td><i>≈ 250 000</i></td><td>—</td></tr>
+</table>
+
+<h3>6.4 Ressources et timing</h3>
+<table class="num">
+<tr><th>Ressource (circuit complet)</th><th>Utilisé</th><th>Disponible</th><th>%</th></tr>
+<tr><td>LUT</td><td>25 582</td><td>53 200</td><td>48,1</td></tr>
+<tr><td>BRAM 36 Kb</td><td>136</td><td>140</td><td>97,1</td></tr>
+<tr><td>DSP</td><td>6</td><td>220</td><td>2,7</td></tr>
+<tr><td>Marge du pire chemin (WNS) à 100 MHz</td><td colspan="3">+0,167 ns</td></tr>
+</table>
+<p>La BRAM est presque pleine : chaque demi-banque de 3 200 mots occupe plusieurs blocs (la profondeur d'un bloc est 512 ou 1 024 mots selon la largeur), soit 32 demi-banques et 4 tampons d'entrée pour les deux accélérateurs. Les multiplications 8 bits sont réalisées en LUT par Bambu (peu de DSP).</p>
+<p><b>Fréquence.</b> Un essai à 150 MHz (période Bambu visée 4,5 ns) a échoué : WNS −1,631 ns. Le chemin critique va du séquenceur de l'accélérateur à l'adresse d'une BRAM : 7,668 ns dont 81 % de routage (8 niveaux de LUT). Avec la BRAM pleine, les mémoires sont dispersées sur la puce ; seuls la réduction des poids résidents ou un placement manuel pourraient le résoudre. 111 MHz passerait probablement, pour un gain d'environ 10 % sur la seule partie calcul.</p>
+
+<h3>6.5 Coût mesuré d'une tâche</h3>
+<table class="num">
+<tr><th>Mesure sur la carte</th><th>Valeur</th></tr>
+<tr><td>Chargement des poids des 2 accélérateurs (une fois)</td><td>34,1 ms</td></tr>
+<tr><td>1 accélérateur seul, une tâche</td><td>3,83 ms</td></tr>
+<tr><td>2 accélérateurs ensemble, 2 tâches</td><td>4,49 ms</td></tr>
+<tr><td>conv2 complet sur FPGA seul (32 tâches)</td><td>70 ms</td></tr>
+<tr><td>Préparation et copie des entrées par le CPU (mode C, toute l'image)</td><td>1,5 ms</td></tr>
+</table>
+<p>Calcul : 196 857 cycles ≈ 1,97 ms. Le reste (≈ 1,9 ms) est la lecture des 3 872 mots d'entrée, soit ≈ 480 ns par mot : l'interface générée par Bambu fait un accès 32 bits à la fois à travers l'interconnexion vers HP0. Les deux accélérateurs se gênent peu (4,49 ms au lieu de 3,83 pour deux tâches).</p>
+
+<h3>6.6 Pourquoi cette conception</h3>
+<table>
+<tr><th>Constat (mesures de l'ancien accélérateur)</th><th>Décision</th></tr>
+<tr><td>4 accélérateurs de 16 canaux : 6,95 ms pour 4 tuiles, contre 4,24 ms pour une seule ; les lectures DDR passaient l'une après l'autre.</td><td>2 accélérateurs de 64 canaux : chaque entrée lue sert 4 fois plus.</td></tr>
+<tr><td>Poids relus (12 800 mots, ≈ 5,6 ms) à chaque changement de groupe ; ≈ 110 ms de poids par image en mode C.</td><td>Poids de conv2 résidents, chargés une fois.</td></tr>
+<tr><td>20 MAC par itération, octets lus un à un.</td><td>4 canaux par mot, mémoires coupées en pairs / impairs : 128 MAC par itération.</td></tr>
+<tr><td>BRAM limitée à 140 blocs.</td><td>Seul conv2 (70 % du calcul) est résident ; conv4 et conv6 restent sur le CPU.</td></tr>
+</table>
+<p>Débit du FPGA en tuiles de 16 canaux : 0,58 tuile/ms (ancien) → 1,78 tuile/ms (v2).</p>
+
+<!-- ======================================================== 7 -->
+<h2 class="chap" id="c7">7. Le programme CPU (ga_locod_core.c)</h2>
+<h3>7.1 Organisation du fichier</h3>
+<table>
+<tr><th>Partie</th><th>Contenu</th></tr>
+<tr><td>En-tête, constantes</td><td><code>CIN</code> = 128, <code>TO</code> = 16 (canaux par tuile CPU), <code>OT</code> = 4, <code>IT</code> = 11, constantes de l'accélérateur (<code>CW</code>, <code>CH</code>, <code>X_MOTS</code>, <code>CA</code>, <code>NBQ</code>, <code>NG</code>, <code>BH_MOTS</code>, <code>W_MOTS</code>, <code>NB_ACC</code> = 2)</td></tr>
+<tr><td>Partie FPGA</td><td>structures, mémoires et les deux fonctions accélérées ; seule partie vue par Bambu (le reste est sous <code>#ifndef LOCOD_FPGA</code>)</td></tr>
+<tr><td>Emplacements remplis par le générateur</td><td><code>/*@@NOYAUX@@*/</code> (noyaux_ga.h de l'export), <code>/*@@IMAGE@@*/</code> (lecture PNG / PPM / .bin), <code>/*@@DONNEES@@*/</code> (poids, échelles, image de test, références)</td></tr>
+<tr><td>Partie CPU</td><td>tuile int8, conv0 entier, répartition, pilotage FPGA, GDN + quantification, codeurs A et int8, mode flux, chargement des poids, <code>main</code></td></tr>
+</table>
+<div class="box warn"><b>Règles LoCod respectées.</b> Le texte <code>FPGA(</code> apparaît exactement deux fois (le générateur le vérifie) ; <code>init_locod(2)</code> est écrit en dur ; les fonctions accélérées ont des structures sans pointeur et des tableaux de taille fixe.</div>
+
+<h3>7.2 tuile_cpu : produit matriciel int8 au format HWC</h3>
+<p>Une tuile CPU = 16 canaux de sortie × 4 × 4 pixels, sur 128 canaux d'entrée, soit 819 200 MAC. Avec les activations et les poids au format HWC, le produit scalaire d'un pixel de sortie et d'un canal se décompose en 25 positions × 128 octets contigus de l'entrée et des poids.</p>
+<ul>
+<li>Micro-bloc : <b>4 canaux × 2 pixels</b> = 8 accumulateurs int32 × 4 voies (8 registres Q).</li>
+<li>Pour chaque position k (table <code>off[25]</code> précalculée) et chaque tranche de 16 canaux : 2 chargements d'entrée (pixels p et p+1), 4 chargements de poids, puis pour chaque couple (canal, pixel) : <code>vmull_s8</code> (8 produits int8 → int16), <code>vmlal_s8</code> (8 de plus dans les mêmes voies, sans débordement), <code>vpadalq_s16</code> (somme par paires dans l'accumulateur int32).</li>
+<li>24 opérations pour 128 MAC (≈ 5,3 MAC par opération, contre 1,15 avec l'approche par vecteurs int16 précédente).</li>
+<li>Réduction finale de chaque accumulateur (4 voies) par <code>vadd</code> + <code>vpadd</code>.</li>
+</ul>
+<p>Mesure sur la carte : 2,66 ms par tâche de 64 canaux et par fil, soit 0,665 ms par tuile (≈ 1,23 G MAC/s par cœur).</p>
+
+<h3>7.3 conv0_int16</h3>
+<ul>
+<li>Entrée : pixels convertis en int16 dans un tampon bordé de 3 × 68 × 68.</li>
+<li>Bloc : 4 canaux × 8 pixels de sortie dont les accumulateurs int32 restent en registres pendant les 75 termes (3 canaux × 25 positions) : aucune relecture des sorties.</li>
+<li>Pour une ligne d'entrée : <code>vld2q_s16</code> sépare pixels pairs et impairs (pas de 2) ; les 5 colonnes du noyau prennent leurs poids dans les voies de vecteurs int16 (<code>vmlal_lane_s16</code>), la 5<sup>e</sup> par un chargement décalé d'un élément.</li>
+<li>Conversion finale en float : <code>vcvtq_f32_s32</code>, multiplication par S0C, addition du biais, séparées.</li>
+<li>Mesure : 5,1 à 5,3 ms (2 fils), contre 23 ms pour la version flottante.</li>
+</ul>
+
+<h3>7.4 GDN et quantification</h3>
+<h4>Version rapide (<code>gdn_quant_rapide</code>)</h4>
+<ol>
+<li>Bords du tampon HWC mis à zéro (<code>memset</code>), pixels répartis entre les fils par blocs de 16 (<code>GQ_BLOC</code>).</li>
+<li>Copie du bloc : pour chaque canal, les 16 valeurs dans <code>xb</code> et leurs carrés dans <code>x2</code> (tampons par fil, alignés sur 16 octets, 8 Ko chacun). Les canaux sont distants de 4 Ko en mémoire et se chassaient du cache L1 ; recopiés côte à côte, x et x² tiennent ensemble dans le cache.</li>
+<li>Pour chaque canal c : 4 accumulateurs nommés (gardés en registres), parcours CSR de la ligne c (<code>vld1q_dup_f32</code> du coefficient, 4 chargements alignés, 4 <code>vmlaq_f32</code>).</li>
+<li>1/√ par <code>vrsqrte</code> + 2 <code>vrsqrts</code>, multiplication par x et INV_S, arrondi, saturation, conversion en int8 par <code>vmovn</code>, rangement dans <code>qb[16][128]</code> — sans aucun transfert d'un registre NEON vers un registre ordinaire, qui bloque le Cortex-A9 une vingtaine de cycles.</li>
+<li>Recopie des 16 pixels (128 octets chacun) dans le tampon HWC bordé.</li>
+</ol>
+<h4>Version exacte (<code>gdn_quant_exact</code>)</h4>
+<p><code>gdn_f32</code> (racine et division exactes) dans un tampon temporaire, puis quantification scalaire au format HWC.</p>
+<h4>Choix automatique (<code>choisir_gdn_quant</code>)</h4>
+<p>Au démarrage, sur des données de synthèse de la taille de la couche 1, chaque version est exécutée 3 fois ; la plus rapide est retenue pour toute l'exécution (donc identique pour B, C, D et E). Sur la carte : version rapide.</p>
+
+<h3>7.5 Répartition des tâches</h3>
+<p>Une couche est découpée en tâches rangées dans des listes (structure <code>couche_t</code>) :</p>
+<table>
+<tr><th>Couche</th><th>Listes</th><th>Tâches par liste</th><th>Une tâche</th></tr>
+<tr><td>conv2 avec FPGA</td><td>2 (une par accélérateur)</td><td>16 (tuiles spatiales)</td><td>64 canaux × 4×4 pixels (4 tuiles CPU)</td></tr>
+<tr><td>conv2 sans FPGA, conv4, conv6</td><td>1</td><td>(canaux / 16) × tuiles spatiales</td><td>16 canaux × 4×4 pixels</td></tr>
+</table>
+<ul>
+<li><b>FPGA</b> : l'accélérateur a prend la tâche du <b>début</b> de sa liste (<code>prendre_debut</code>).</li>
+<li><b>CPU</b> : chaque fil de calcul prend la tâche de la <b>fin</b> de la liste la plus longue (<code>prendre_fin</code>).</li>
+<li><b>Règle adaptative</b> (mode D) : le FPGA refuse une tâche si (reste − 1) · d<sub>CPU</sub> / n<sub>fils</sub> &lt; d<sub>FPGA</sub>, c'est-à-dire si les fils CPU finiraient le reste avant lui. d<sub>CPU</sub> et d<sub>FPGA</sub> sont des moyennes glissantes (0,8 / 0,2) des durées mesurées, ramenées à une tâche de 64 canaux.</li>
+<li><b>Priorités</b> : en mode D, les fils de calcul s'abaissent à <code>nice 10</code> ; le fil qui pilote le FPGA reprend un cœur dès qu'un accélérateur a fini.</li>
+<li>Un verrou par couche protège les indices de début et de fin.</li>
+</ul>
+
+<h3>7.6 Pilotage du FPGA</h3>
+<ul>
+<li><b><code>lancer_fpga(L, a, t)</code></b> : recopie de 11 lignes HWC dans <code>P[a].x</code>, puis, sur la carte, écriture directe dans la zone partagée de l'accélérateur (<code>accel_memory[a].mem_ptr</code>, table interne de <code>locod.c</code>) de la seule entrée (15,5 Ko) et de <code>charger_poids</code> = 0, et <code>start_accelerator(a)</code>. En simulation et sur PC, l'appel standard (<code>cp_param_and_result_to_accel_memory</code>) ou un appel direct de la fonction.</li>
+<li><b><code>attendre_fpga(a)</code></b> : sommeil jusqu'à t<sub>lancement</sub> + 0,85 · d<sub>FPGA</sub>, puis <code>wait_accelerator</code>, qui interroge le registre d'état et recopie le résultat (4 Ko). La scrutation seule (<code>usleep(1)</code> en boucle) occupait un cœur entier pour un fil temps réel.</li>
+<li><b><code>ranger_fpga</code></b> : conversion des 4 groupes de 16 canaux du résultat en flottants (z = acc · s<sub>w</sub> + b) à leur place dans la sortie.</li>
+</ul>
+
+<h3>7.7 Enchaînement d'une image (encoder_int8)</h3>
+<pre>conv0_int16(PX, z0)                                   conv0 en entiers
+gdn_quant(z0, 32, 0, h1)                             GDN 1 + quantification -> HWC
+conv_int8(h1, 32, W2H, 128, 128, ..., mode, fpga=1)  conv2 (FPGA selon le mode)
+gdn_quant(z2, 16, 1, h3)
+conv_int8(h3, 16, W4H, 128, 128, ..., mode, fpga=0)  conv4 sur le CPU
+gdn_quant(z4,  8, 2, h5)
+conv_int8(h5,  8, W6H,  53,  64, ..., mode, fpga=0)  conv6 -> y (53x4x4)</pre>
+<p><code>encoder_float</code> (mode A) enchaîne <code>conv_f32</code> et <code>gdn_f32</code> avec les poids flottants : c'est exactement l'export Acetone.</p>
+
+<h3>7.8 Déroulement de main et lecture de la sortie</h3>
+<ol>
+<li>Poids CPU réordonnés en HWC (<code>vers_hwc</code>), choix de la version du GDN.</li>
+<li>Lecture de l'image (ou image de test intégrée), conversion en pixels entiers.</li>
+<li>Mode A, puis mode B.</li>
+<li><code>charger_poids_fpga()</code> : <code>init_locod(2)</code>, deux appels <code>FPGA(...)</code> avec <code>charger_poids</code> = 1 (réservation de la mémoire partagée et chargement des banques), attente.</li>
+<li>Modes C, D, puis E (16 fois la même image, comparée à D).</li>
+<li>Diagnostic, vérifications, écriture de <code>latents.bin</code> (sortie du mode D).</li>
+</ol>
+<table>
+<tr><th>Ligne de diagnostic</th><th>Signification</th></tr>
+<tr><td><code>coeurs en ligne</code></td><td>nombre de cœurs vus par Linux et nombre de fils utilisés</td></tr>
+<tr><td><code>A sur 1 fil | B sur 1 fil</code></td><td>passage à l'échelle des 2 cœurs</td></tr>
+<tr><td><code>conv2/conv4/conv6 : B | C | D</code></td><td>temps de chaque convolution int8 dans chaque mode</td></tr>
+<tr><td><code>C : preparation ... attente du FPGA</code></td><td>part du CPU et part du FPGA dans le mode C</td></tr>
+<tr><td><code>B : conv0, GDN + quantification</code></td><td>détail de la partie flottante, et GDN exact du mode A</td></tr>
+<tr><td><code>GDN rapide (B, fil 0, 3 couches)</code></td><td>copie et carrés / sommes creuses + 1/√ + quantification / rangement HWC</td></tr>
+<tr><td><code>GDN + quantification, couche 1</code></td><td>résultat du choix automatique</td></tr>
+<tr><td><code>duree d'une tache de 64 canaux</code></td><td>débit du CPU (par fil) et du FPGA (par accélérateur)</td></tr>
+<tr><td><code>chargement des poids</code>, <code>banc FPGA</code></td><td>coût du chargement initial ; tâche seule contre 2 tâches simultanées</td></tr>
+<tr><td><code>int8 : B, C et D identiques</code>, <code>E : resultats identiques</code></td><td>contrôles bit à bit</td></tr>
+<tr><td><code>A / Python</code>, <code>D / Python</code></td><td>contrôles contre les références du générateur (image de test seulement)</td></tr>
+</table>

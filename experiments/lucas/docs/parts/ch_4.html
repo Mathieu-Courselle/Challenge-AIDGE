@@ -1,0 +1,137 @@
+
+<!-- ============================================================ PHASE 6 -->
+<h2 class="chap" id="p6">Phase 6 — Répartition adaptative</h2>
+<div class="phase"><div class="n">Phase 6</div><div class="tt">Ne plus attendre le FPGA en fin de couche</div></div>
+<h3>6.1 Modifications</h3>
+<ol>
+<li><b>Règle adaptative</b> : durées moyennes d'une tuile mesurées en marche (moyenne glissante) pour le CPU et le FPGA. Le FPGA refuse une tuile si (reste − 1) · d<sub>CPU</sub> / n<sub>fils</sub> &lt; d<sub>FPGA</sub>.</li>
+<li><b>Tuile int8</b> : les 14 vecteurs de poids (7 par canal pour 2 canaux) gardés ensemble dépassaient les 16 registres NEON avec les 8 accumulateurs ; ils sont chargés 4 par 4 au fur et à mesure.</li>
+<li><b>Diagnostic</b> : conv0, GDN et quantification séparés ; durée moyenne d'une tuile CPU et FPGA.</li>
+</ol>
+<h3>6.2 Estimation puis mesure (version 3)</h3>
+<table class="num">
+<tr><th>Mode</th><th>Avant</th><th>Estimé</th><th>Mesuré</th></tr>
+<tr><td>A</td><td>378</td><td>≈ 378</td><td>377,6</td></tr>
+<tr><td>B</td><td>148</td><td>125–148</td><td>137,4</td></tr>
+<tr><td>C</td><td>355</td><td>≈ 355</td><td>355,6</td></tr>
+<tr><td>D</td><td>155</td><td>115–140</td><td>141,2</td></tr>
+</table>
+<table class="num">
+<tr><th>Diagnostic (version 3)</th><th>Valeur</th></tr>
+<tr><td>B : conv0 / GDN / quantification</td><td>23,1 / 19,5 / 3,3 ms</td></tr>
+<tr><td>conv2/conv4/conv6 en B, C, D</td><td>71,3/17,8/2,5 — 212,4/77,4/22,0 — 70,9/24,2/2,5 ms</td></tr>
+<tr><td>Durée d'une tuile</td><td>CPU 1,10 ms par fil ; FPGA 7,46 ms par accélérateur</td></tr>
+<tr><td>Tuiles en D</td><td>CPU 134 / FPGA 30</td></tr>
+</table>
+<h3>6.3 Enseignements</h3>
+<ul>
+<li>conv6 en D revient à 2,5 ms : la règle fonctionne.</li>
+<li>La tuile CPU (1,10 ms, ≈ 1,15 MAC/cycle) reste loin de ce que permet NEON.</li>
+<li>conv0 (9,8 M MAC) coûte 23 ms : très inefficace.</li>
+<li>Le FPGA est 13 fois plus lent qu'un cœur ; il n'apporte rien en D. Première question de l'équipe : « pourquoi le FPGA n'apporte plus rien, alors qu'on doit l'utiliser ? »</li>
+</ul>
+
+<!-- ============================================================ PHASE 7 -->
+<h2 class="chap" id="p7">Phase 7 — Produit matriciel int8, conv0 entier, banc d'essai FPGA</h2>
+<div class="phase"><div class="n">Phase 7</div><div class="tt">Reformuler les calculs pour les instructions du Cortex-A9</div></div>
+<h3>7.1 Tuile int8 au format HWC</h3>
+<p>Activations rangées pixel par pixel (128 canaux contigus), poids réordonnés [o][25][ci] au démarrage. Pour un pixel et une position du noyau, le produit scalaire porte sur 128 octets contigus : produits par 8 (<code>vmull_s8</code>), 8 de plus dans les mêmes voies int16 (<code>vmlal_s8</code>, sans débordement puisque |a|, |w| ≤ 127), somme par paires en int32 (<code>vpadalq_s16</code>). Micro-bloc 4 canaux × 2 pixels. C'est la méthode des bibliothèques int8 optimisées pour ARMv7 : ≈ 5,3 MAC par instruction contre 1,15. La quantification écrit désormais aussi le tampon HWC.</p>
+<h3>7.2 conv0 en entiers</h3>
+<p>Pixels entiers 0..255, poids int16 par canal (précision 1/32 767), somme int32 exacte, z = (float) acc · S0C + b. Bloc 4 canaux × 8 pixels gardé en registres pendant les 75 termes ; <code>vld2q_s16</code> pour le pas de 2 ; <code>vmlal_lane_s16</code>. La référence Python reproduit exactement ce calcul (somme en double exacte, conversion float32).</p>
+<h3>7.3 Noyaux flottants</h3>
+<p>Poids chargés directement en registre NEON (<code>vld1q_dup_f32</code>) dans la convolution et le GDN, au lieu d'un passage par un registre scalaire. Résultat inchangé au bit près.</p>
+<h3>7.4 Banc d'essai FPGA</h3>
+<p>Ajouté au programme : une tuile sur un seul accélérateur, puis 4 tuiles sur les 4 accélérateurs, pour savoir si la latence des accès ou la contention sur le port partagé domine.</p>
+<h3>7.5 Mesure (version 4, 6 images)</h3>
+<table class="num">
+<tr><th>Mode</th><th>Avant</th><th>Mesuré (moyenne, min–max)</th></tr>
+<tr><td>A</td><td>378</td><td>294,4 (293,5–297,7)</td></tr>
+<tr><td>B</td><td>137</td><td><b>79,3</b> (79,2–79,5)</td></tr>
+<tr><td>C</td><td>356</td><td>331,3 (326,3–335,8)</td></tr>
+<tr><td>D</td><td>141</td><td>80,9 (78,9–81,6)</td></tr>
+</table>
+<table class="num">
+<tr><th>Diagnostic (version 4)</th><th>Valeur</th></tr>
+<tr><td>A sur 1 fil / B sur 1 fil</td><td>565,3 / 145,9 ms</td></tr>
+<tr><td>B : conv0 / GDN / quantification</td><td>5,1 / 17,1 / 4,9 ms</td></tr>
+<tr><td>conv2/conv4/conv6 en B, C, D</td><td>40,0/10,5/1,5 — 203,0/77,5/22,0 — 44,8/10,2/1,6 ms</td></tr>
+<tr><td>Tuile CPU / FPGA</td><td>0,62 ms par fil / 7,21 ms par accélérateur</td></tr>
+<tr><td>Mode C : préparation / attente</td><td>34,0 / 247,5 ms</td></tr>
+<tr><td><b>Banc FPGA</b></td><td><b>1 accélérateur : 4,24 ms par tuile ; 4 ensemble : 6,95 ms pour 4 tuiles</b></td></tr>
+<tr><td>Tuiles en D</td><td>CPU 157 / FPGA 7</td></tr>
+</table>
+<p>Qualité sur la carte (6 images) : PSNR 25,09 dB contre 25,14 dB pour PyTorch ; 27,2 symboles sur 3 072 différents du flottant.</p>
+<h3>7.6 Enseignements</h3>
+<ul>
+<li>B : 137 → 79 ms ; conv0 : 23 → 5 ms ; convolutions int8 : 92 → 52 ms.</li>
+<li>Banc FPGA : 4,24 ms seul, dont ≈ 2,5 ms de calcul et ≈ 1,7 ms de lecture de 3 872 mots (≈ 44 cycles par mot). 4 ensemble : ≈ 4 × 1,7 ms, les lectures passent l'une après l'autre. Le FPGA est limité par la DDR.</li>
+<li>Poste le plus lourd : les poids, relus (12 800 mots, ≈ 5,6 ms) à chaque changement de groupe ; ≈ 110 ms de poids par image en mode C.</li>
+</ul>
+
+<!-- ============================================================ PHASE 8 -->
+<h2 class="chap" id="p8">Phase 8 — Accélérateur FPGA v2</h2>
+<div class="phase"><div class="n">Phase 8</div><div class="tt">Concevoir l'accélérateur à partir des mesures</div></div>
+<h3>8.1 Décisions</h3>
+<table>
+<tr><th>Mesure</th><th>Décision</th></tr>
+<tr><td>Poids relus ≈ 110 ms par image</td><td>Poids de conv2 (410 Ko) <b>résidents</b> en BRAM, chargés une fois</td></tr>
+<tr><td>Entrées relues par chaque accélérateur, lectures sérialisées</td><td><b>2 accélérateurs de 64 canaux</b> : chaque entrée sert 4 fois plus</td></tr>
+<tr><td>20 MAC par itération, octets lus un à un</td><td><b>4 canaux par mot</b>, entrée et banques coupées en mots pairs / impairs : 128 MAC par itération</td></tr>
+<tr><td>BRAM de 140 blocs</td><td>conv2 seul sur le FPGA ; conv4 et conv6 sur le CPU</td></tr>
+</table>
+<h3>8.2 Simulation au cycle près avant Vivado</h3>
+<table class="num">
+<tr><th>Variante (64 canaux × 16 pixels)</th><th>1 appel (avec poids)</th><th>2 appels</th><th>Calcul seul</th></tr>
+<tr><td>1 mot par itération (32 MAC)</td><td>787 889</td><td>1 325 290</td><td>537 401</td></tr>
+<tr><td>2 mots (64 MAC)</td><td>583 089</td><td>915 690</td><td>332 601</td></tr>
+<tr><td><b>4 mots, pairs / impairs (128 MAC)</b></td><td>431 337</td><td>628 194</td><td><b>196 857</b></td></tr>
+</table>
+<p class="small">Bambu + Verilator, options de <code>locod.sh</code>, <code>-O3 --clock-period=7</code>. Le chargement des poids coûte ≈ 250 000 cycles en simulation (mémoire idéale), ≈ 34 ms sur la carte.</p>
+<h3>8.3 Intégration dans le programme</h3>
+<ul>
+<li>Entrée d'une tâche = 11 lignes de 11 pixels du tampon HWC, recopiées telles quelles ; poids d'un accélérateur = 64 canaux du tableau HWC des poids CPU.</li>
+<li>Tâches de conv2 : 2 listes (une par accélérateur) de 16 tâches de 64 canaux ; une tâche CPU = 4 tuiles de 16 canaux.</li>
+<li>Chargement des poids au démarrage par les deux appels <code>FPGA(...)</code> ; ensuite, écriture directe de la seule entrée.</li>
+<li>Mode C redéfini : conv2 sur FPGA seul, conv4 et conv6 sur le CPU.</li>
+<li>Quantification écrite directement au format HWC (plus de tampon CHW ni de transposition).</li>
+</ul>
+<h3>8.4 GDN + quantification fusionnés, avec choix automatique</h3>
+<p>Version rapide : 1/√ par <code>vrsqrte</code> + 2 itérations de Newton, quantification dans le même passage. Première écriture : des extractions <code>vgetq_lane</code> (NEON → registre ordinaire) bloquaient le Cortex-A9 ≈ 20 cycles chacune ; remplacées par des conversions et rangements NEON (<code>vmovn</code>, <code>vst1</code>). Sous QEMU, la version rapide paraissait plus lente (émulation logicielle de <code>vrsqrte</code>) : plutôt que de choisir à l'aveugle, le programme mesure les deux versions au démarrage et garde la plus rapide.</p>
+<h3>8.5 Fréquence</h3>
+<p>Question de l'équipe : passer de 100 à 200 MHz. Réponse à ce stade : le timing était juste à 100 MHz (marge 0,037 ns) et le goulot (lectures DDR) dépend du contrôleur DDR, pas de l'horloge du FPGA ; essai repoussé après la v2 (phase 10).</p>
+<h3>8.6 Circuit v2</h3>
+<table class="num">
+<tr><th>Indicateur</th><th>Circuit v1</th><th>Circuit v2</th></tr>
+<tr><td>Accélérateurs</td><td>4 × 16 canaux</td><td>2 × 64 canaux</td></tr>
+<tr><td>WNS à 100 MHz</td><td>+0,037 ns</td><td>+0,167 ns</td></tr>
+<tr><td>LUT</td><td>60,2 %</td><td>48,1 % (25 582)</td></tr>
+<tr><td>BRAM</td><td>57,1 %</td><td>97,1 % (136)</td></tr>
+<tr><td>DSP</td><td>12</td><td>6</td></tr>
+<tr><td>Durée de génération</td><td>≈ 13 min</td><td>≈ 11 min</td></tr>
+</table>
+<h3>8.7 Mesure (version 5, 6 images)</h3>
+<table class="num">
+<tr><th>Mode</th><th>Avant</th><th>Mesuré (moyenne, min–max)</th></tr>
+<tr><td>A</td><td>294</td><td>294,0 (293,1–296,9)</td></tr>
+<tr><td>B</td><td>79</td><td>80,8 (79,7–84,8)</td></tr>
+<tr><td>C</td><td>331</td><td><b>109,0</b> (108,8–109,3)</td></tr>
+<tr><td>D</td><td>81</td><td><b>74,2</b> (72,5–76,2)</td></tr>
+</table>
+<table class="num">
+<tr><th>Diagnostic (version 5)</th><th>Valeur</th><th>Estimé</th></tr>
+<tr><td>Chargement des poids</td><td>34,1 ms</td><td>20–50 ms</td></tr>
+<tr><td>Banc : 1 accélérateur / 2 ensemble</td><td>3,83 / 4,49 ms</td><td>≈ 4 / 4–6 ms</td></tr>
+<tr><td>Débit FPGA</td><td>1,78 tuile/ms</td><td>1,6–2</td></tr>
+<tr><td>conv2/conv4/conv6 en B, C, D</td><td>39,8/14,8/1,5 — 70,0/10,0/1,6 — 35,8/11,2/1,7 ms</td><td>—</td></tr>
+<tr><td>Mode C : préparation / attente</td><td>1,5 / 63,7 ms</td><td>—</td></tr>
+<tr><td>B : conv0 / GDN + quantification</td><td>5,3 / 23,4 ms (GDN exact du mode A : 17,3)</td><td>—</td></tr>
+<tr><td>GDN couche 1 : rapide / exacte</td><td>16,03 / 30,97 ms → rapide</td><td>—</td></tr>
+<tr><td>Tâche de 64 canaux : CPU / FPGA</td><td>2,66 ms par fil / 4,33 ms</td><td>—</td></tr>
+<tr><td>Tuiles en D</td><td>CPU 124 / FPGA 40 (moyenne ≈ 36 à 44)</td><td>30–50</td></tr>
+</table>
+<h3>8.8 Enseignements</h3>
+<ul>
+<li>conv2 sur FPGA : 203 → 70 ms (×2,9). D bat enfin B.</li>
+<li>Le FPGA ne fait que 10 tâches sur ≈ 16 possibles en D : 3 fils pour 2 cœurs, le fil pilote attend un cœur pour relancer un accélérateur.</li>
+<li>Le GDN est anormalement lent : 16 ms pour la couche 1, ≈ 5 000 cycles par canal et par bloc de 32 pixels.</li>
+</ul>

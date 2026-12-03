@@ -1,0 +1,103 @@
+
+<!-- ============================================================ PHASE 4 -->
+<h2 class="chap" id="p4">Phase 4 — Premier portage LoCod CPU + FPGA</h2>
+<div class="phase"><div class="n">Phase 4</div><div class="tt">Passer l'export dans LoCod en utilisant toutes les ressources</div></div>
+<h3>4.1 Fonctionnement de LoCod, relevé dans le code</h3>
+<ul>
+<li><code>FPGA(f, &amp;p, &amp;r, k)</code> = <code>init_accelerator_memory</code> + <code>cp_param_and_result_to_accel_memory</code> + <code>start_accelerator</code> ; asynchrone, terminé par <code>wait_accelerator</code>.</li>
+<li>Mémoire partagée : zones alignées sur 4 Ko à partir de l'adresse physique 0x10000000, projetées par <code>/dev/mem</code> (non cachées). <code>cp_param_and_result_to_accel_memory</code> recopie <b>toute</b> la structure à chaque lancement.</li>
+<li><code>wait_accelerator</code> interroge le registre d'état avec <code>usleep(1)</code> puis recopie le résultat.</li>
+<li>Les accélérateurs accèdent à la DDR par un port AXI HP0 partagé, mot par mot (interface Bambu 32 bits).</li>
+<li><code>locod.sh</code> repère les accélérateurs par recherche du texte <code>FPGA(</code> et leur nombre maximal par <code>init_locod(</code>.</li>
+</ul>
+<h3>4.2 Choix d'architecture</h3>
+<p><b>Entiers plutôt que flottants sur le FPGA</b> : une MAC flottante coûte plusieurs DSP et centaines de LUT pour plusieurs cycles de latence ; à 100 MHz, un accélérateur flottant serait plus lent qu'un cœur ARM. conv2/4/6 (134 M MAC) passent en int8 ; conv0 (3 canaux d'entrée) et GDN (racine, division) restent en flottant sur le CPU.</p>
+<p><b>FPGA et CPU ensemble</b> : estimation des débits int8 — 4 accélérateurs ≈ 13 MAC/cycle à 100 MHz (simulation Bambu, hors DDR) ≈ 1,3 G MAC/s ; un cœur A9 en NEON int8 ≈ 2 à 3 MAC/cycle à 650 MHz ≈ 1,3 à 2 G MAC/s. Un cœur vaudrait les 4 accélérateurs : les tuiles sont donc réparties <b>dynamiquement</b> (FPGA par le début de sa liste, fils CPU par la fin de la plus longue), le calcul entier garantissant le même résultat quel que soit l'exécutant.</p>
+<p><b>Échanges réduits</b> : écriture directe de l'entrée d'une tuile (15,5 Ko) dans la zone partagée de l'accélérateur (table <code>accel_memory</code> de <code>locod.c</code>), les poids seulement quand le groupe change, au lieu des 66 Ko recopiés à chaque tuile.</p>
+<p><b>Accélérateur</b> : celui du portage <code>balle</code>, déjà validé (tuile de 16 canaux × 4×4, poids gardés en 4 banques, ≈ 250 000 cycles par tuile). conv6 réduit à 53 canaux, complété à 64 : 4 groupes au lieu de 12, 164 tuiles par image au lieu de 172.</p>
+<h3>4.3 Quantification</h3>
+<p>Schéma de l'équipe (portage <code>balle</code>) : activations int8 avec une échelle par couche (centile 99,999), poids int8 par canal de sortie, accumulation int32. Amélioration étudiée : <b>une échelle par canal d'entrée, compensée dans les poids</b> (même matériel).</p>
+<table class="num">
+<tr><th>Variante (1 248 images de test)</th><th>bpp</th><th>PSNR (dB)</th></tr>
+<tr><td>flottant</td><td>0,3103</td><td>30,450</td></tr>
+<tr><td>int8, par couche, centile 99,999</td><td>0,3135</td><td>30,408</td></tr>
+<tr><td>int8, par canal, centile 99,9</td><td>0,3103</td><td>30,348</td></tr>
+<tr><td>int8, par canal, centile 99,95</td><td>0,3100</td><td>30,369</td></tr>
+<tr><td>int8, par canal, centile 99,98</td><td>0,3109</td><td>30,392</td></tr>
+<tr><td><b>int8, par canal, centile 99,99 (retenu)</b></td><td><b>0,3110</b></td><td><b>30,432</b></td></tr>
+<tr><td>int8, par canal, centile 99,999</td><td>0,3113</td><td>30,399</td></tr>
+<tr><td>int8, par canal, maximum</td><td>0,3112</td><td>30,315</td></tr>
+</table>
+<p>Perte due aux entiers : +0,2 % de débit et −0,018 dB, contre +1,0 % et −0,042 dB avec une échelle par couche ; symboles différents de l'original 26 750 contre 42 742.</p>
+<h3>4.4 Le générateur et le programme</h3>
+<p><code>gen_ga_locod.py</code> lit les poids dans l'export Acetone (continuité de la chaîne), vérifie un modèle PyTorch équivalent contre la référence de l'export, calibre, quantifie, évalue la qualité et assemble <code>ga_locod.c</code> (25 Mo). Le programme mesure quatre modes (A flottant, B int8 CPU, C int8 FPGA, D int8 FPGA + CPU), vérifie que B, C et D sont identiques bit à bit et compare A et D aux références Python.</p>
+<h3>4.5 Vérifications et circuit</h3>
+<table>
+<tr><th>Plateforme</th><th>Résultat</th></tr>
+<tr><td>PC (<code>-DSANS_LOCOD</code>)</td><td>B = C = D ; D = Python (écart 0) ; A = Python (0 symbole)</td></tr>
+<tr><td>Simulation LoCod</td><td>idem</td></tr>
+<tr><td>ARM (SDK, <code>-O2</code>) sous QEMU</td><td>idem</td></tr>
+<tr><td>Compilation comme <code>locod.sh</code></td><td>correcte ; exécution jusqu'à <code>/dev/mem</code></td></tr>
+<tr><td>Circuit (Bambu <code>-O3 --clock-period=7</code>, ≈ 13 min)</td><td>WNS +0,037 ns ; 32 029 LUT (60,2 %), 20 745 registres (19,5 %), 80 BRAM (57,1 %), 12 DSP (5,5 %)</td></tr>
+</table>
+<h3>4.6 Estimation faite avant la première mesure</h3>
+<table class="num">
+<tr><th>Mode</th><th>Estimation</th></tr>
+<tr><td>A</td><td>100 à 170 ms</td></tr>
+<tr><td>B</td><td>70 à 100 ms</td></tr>
+<tr><td>C</td><td>140 à 230 ms</td></tr>
+<tr><td>D</td><td>55 à 80 ms</td></tr>
+</table>
+<p>Hypothèses : NEON flottant à 40–60 % de 2 MAC/cycle/cœur ; int8 1,5 à 2 fois plus rapide ; FPGA 2,5 ms par tuile plus 20 à 100 ms de lectures DDR.</p>
+
+<!-- ============================================================ PHASE 5 -->
+<h2 class="chap" id="p5">Phase 5 — Premières mesures sur la carte et corrections CPU</h2>
+<div class="phase"><div class="n">Phase 5</div><div class="tt">2 à 4 fois plus lent que prévu : comprendre pourquoi</div></div>
+<h3>5.1 Première mesure (version 1)</h3>
+<table class="num">
+<tr><th>Mode</th><th>Estimé</th><th>Mesuré</th><th>conv0+GDN</th><th>conv2/4/6</th><th>Tuiles CPU / FPGA</th></tr>
+<tr><td>A</td><td>100–170</td><td>536,0</td><td>—</td><td>—</td><td>—</td></tr>
+<tr><td>B</td><td>70–100</td><td>312,5</td><td>78,7</td><td>233,8</td><td>164 / 0</td></tr>
+<tr><td>C</td><td>140–230</td><td>389,2</td><td>77,1</td><td>312,1</td><td>0 / 164</td></tr>
+<tr><td>D</td><td>55–80</td><td>250,8</td><td>76,1</td><td>174,6</td><td>94 / 70</td></tr>
+</table>
+<p>Tout est correct (B = C = D bit à bit, vérification OK). Les mesures se répètent à moins de 1 % sur trois passages.</p>
+<h3>5.2 Analyse</h3>
+<table>
+<tr><th>Constat</th><th>Cause identifiée</th></tr>
+<tr><td>Flottant 3 fois trop lent (A, conv0+GDN)</td><td>Dans <code>conv_f32</code>, la boucle sur les canaux d'entrée était à l'extérieur : chaque fil repassait 5 × CI fois sur toutes ses sorties (256 Ko pour conv0), plus que le cache L2 partagé de 512 Ko. Sur PC, les caches plus grands masquaient le problème.</td></tr>
+<tr><td>Quantification lente</td><td>Une division et un appel de bibliothèque <code>rintf</code> (non intégré sur Cortex-A9) pour chacune des 172 000 valeurs.</td></tr>
+<tr><td>Tuile int8 CPU à 2,9 ms par fil (estimée 0,5)</td><td>Préparation des 25 vecteurs d'entrée par élément, avec divisions <code>k/5</code>, <code>k%5</code> : autant d'instructions que le calcul.</td></tr>
+<tr><td>FPGA à 7,6 ms pour 4 tuiles (calcul 2,5 ms)</td><td>Lectures DDR mot par mot sur le port partagé.</td></tr>
+</table>
+<h3>5.3 Corrections</h3>
+<ol>
+<li><b>Convolution en blocs qui tiennent dans le cache</b> : entrée bordée préparée une fois ; chaque fil termine un bloc de 4 canaux de sortie sur tous les canaux d'entrée. Ordre des termes inchangé : toujours bit à bit.</li>
+<li><b>Quantification NEON</b> : multiplication par l'inverse de l'échelle, arrondi par <code>(v + 1,5·2<sup>23</sup>) − 1,5·2<sup>23</sup></code>, saturation et conversion vectorielles. La référence Python utilise la même formule.</li>
+<li><b>Tuile int8</b> : préparation par <code>vld2_s8</code> (pairs / impairs d'une ligne, 5 colonnes extraites par <code>vext</code>), poids convertis une fois en int16, multiplications <code>vmlal_lane_s16</code> sans transfert vers les registres ordinaires.</li>
+<li><b>Diagnostic intégré</b> : cœurs vus par Linux, modes A et B sur un fil, temps par couche, préparation contre attente du FPGA.</li>
+</ol>
+<h3>5.4 Estimation puis mesure (version 2)</h3>
+<table class="num">
+<tr><th>Mode</th><th>Avant</th><th>Estimé</th><th>Mesuré</th></tr>
+<tr><td>A</td><td>536</td><td>250–400</td><td>377,8</td></tr>
+<tr><td>conv0+GDN</td><td>77</td><td>35–55</td><td>43,5</td></tr>
+<tr><td>B</td><td>312</td><td>160–230</td><td>148,2</td></tr>
+<tr><td>C</td><td>389</td><td>340–370</td><td>355,3</td></tr>
+<tr><td>D</td><td>251</td><td>140–190</td><td>154,6</td></tr>
+</table>
+<table class="num">
+<tr><th>Diagnostic (version 2)</th><th>Valeur</th></tr>
+<tr><td>Cœurs en ligne</td><td>2</td></tr>
+<tr><td>A sur 1 fil / B sur 1 fil</td><td>735,6 / 281,7 ms (accélération ×1,9 sur 2 fils)</td></tr>
+<tr><td>conv2/conv4/conv6 en B</td><td>80,1 / 19,8 / 2,8 ms</td></tr>
+<tr><td>conv2/conv4/conv6 en C</td><td>212,0 / 77,8 / 21,9 ms</td></tr>
+<tr><td>conv2/conv4/conv6 en D</td><td>78,3 / 23,3 / 9,8 ms</td></tr>
+<tr><td>Mode C : préparation CPU / attente FPGA</td><td>20,5 / 270,4 ms</td></tr>
+</table>
+<h3>5.5 Enseignements</h3>
+<ul>
+<li>Les deux cœurs travaillent bien (×1,9).</li>
+<li>Le FPGA est 2,6 fois plus lent que les deux cœurs (≈ 1,65 ms par tuile contre ≈ 0,63).</li>
+<li>Mode D plus lent que B : en conv6 (4 tuiles), le CPU attendait les dernières tuiles du FPGA (9,8 ms contre 2,8).</li>
+</ul>

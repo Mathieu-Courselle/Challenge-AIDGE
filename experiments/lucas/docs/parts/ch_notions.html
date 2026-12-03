@@ -1,0 +1,98 @@
+
+<!-- ============================================================ NOTIONS -->
+<h2 class="chap" id="pn">Notions nécessaires</h2>
+<p>Ce chapitre rassemble les notions utilisées dans la suite, au niveau nécessaire pour comprendre les décisions et les reproduire.</p>
+
+<h3>N.1 Compression d'images apprise</h3>
+<ul>
+<li><b>Codeur et décodeur</b> : g_a transforme l'image x en latents y (ici 192 canaux de 4 × 4 pour une image 64 × 64) ; g_s reconstruit x̂ à partir des latents quantifiés ŷ. Les deux sont des réseaux de convolutions entraînés ensemble.</li>
+<li><b>Quantification des latents</b> : ŷ = round(y − μ) + μ, où μ est la médiane apprise de chaque canal. L'entier round(y − μ) est le <b>symbole</b> transmis.</li>
+<li><b>Modèle d'entropie</b> : une loi de probabilité p par canal (<i>prior</i> factorisé : une loi fixe par canal, indépendante de l'image). Le codeur arithmétique (ou rANS) code chaque symbole sur ≈ −log<sub>2</sub> p bits. Un symbole presque toujours nul coûte presque 0 bit.</li>
+<li><b>Entraînement débit-distorsion</b> : L = R + λ · D, avec R le débit estimé et D l'erreur quadratique (× 255² dans CompressAI). λ fixe le compromis ; qualité 3 de <i>bmshj2018-factorized</i> : λ = 0,0067.</li>
+<li><b>Mesures</b> : débit en bits par pixel (bpp = bits / (64 × 64)) ; PSNR = 10 log<sub>10</sub>(1 / MSE) pour des pixels dans [0, 1].</li>
+<li><b>Canaux morts</b> : à bas débit, l'entraînement « éteint » les canaux dont l'information ne vaut pas leur coût en bits : leurs poids tendent vers zéro et leur symbole vers 0. Les supprimer ne change rien au flux transmis.</li>
+<li><b>GDN</b> : normalisation divisive y<sub>c</sub> = x<sub>c</sub> / √(β<sub>c</sub> + Σ γ<sub>c,i</sub> x<sub>i</sub>²), inspirée du système visuel ; plus efficace qu'une ReLU pour la compression, mais coûteuse (carrés, somme pondérée, racine, division).</li>
+</ul>
+
+<h3>N.2 Aidge : graphe, recettes, export</h3>
+<ul>
+<li><b>Graphe</b> : nœuds de calcul (Conv2D, Mul…) et <b>producteurs</b> (nœuds qui fournissent les tenseurs de paramètres). Modifier un poids revient à remplacer le tenseur d'un producteur.</li>
+<li><b>Méta-opérateur</b> : nœud qui contient un sous-graphe (<code>PaddedConv2D</code> = Pad + Conv2D ; <code>GDN</code> créé ici). Aidge l'exécute par son micro-graphe ; un export peut lui associer un code propre.</li>
+<li><b>Recettes</b> : transformations du graphe (<code>remove_identity</code>, <code>constant_folding</code>, <code>fuse_to_metaops</code>…). La correspondance de sous-graphes utilise une syntaxe textuelle : <code>A-&gt;B</code> relie la sortie 0 de A à l'entrée 0 de B ; <code>A-0-1&gt;B</code> relie la sortie 0 à l'entrée 1.</li>
+<li><b>Backends</b> : implémentations des opérateurs (backend CPU d'Aidge pour la référence ; « export_acetone » pour l'export).</li>
+<li><b>Ordonnanceur et mémoire</b> : <code>SequentialScheduler</code> fixe l'ordre d'exécution ; le gestionnaire mémoire attribue à chaque tenseur un décalage dans un tableau unique, en réutilisant les zones libérées.</li>
+</ul>
+
+<h3>N.3 Le Cortex-A9 et NEON</h3>
+<ul>
+<li><b>Exécution dans l'ordre</b> : une instruction qui attend un résultat bloque les suivantes. Il faut donc intercaler des calculs indépendants (plusieurs accumulateurs) pour masquer les latences.</li>
+<li><b>Registres NEON</b> : 16 registres Q de 128 bits (= 32 registres D de 64 bits). Un registre Q contient 4 flottants, 4 int32, 8 int16 ou 16 int8. L'unité NEON du Cortex-A9 a un chemin de 64 bits : une opération sur un registre Q occupe 2 cycles.</li>
+<li><b>Intrinsics</b> : fonctions C traduites en une instruction (<code>vmlaq_f32</code> → <code>vmla.f32 q, q, q</code>). Elles permettent de vectoriser sans dépendre des options du compilateur.</li>
+<li><b>Instructions utilisées</b> :
+  <table>
+  <tr><th>Instruction</th><th>Effet</th><th>Usage</th></tr>
+  <tr><td><code>vld1q</code> / <code>vst1q</code></td><td>charge / range un vecteur</td><td>partout</td></tr>
+  <tr><td><code>vld1q_dup</code></td><td>charge un scalaire dans les 4 voies</td><td>poids, coefficients γ</td></tr>
+  <tr><td><code>vld2q</code> / <code>vld2</code></td><td>charge en séparant éléments pairs et impairs</td><td>convolutions de pas 2</td></tr>
+  <tr><td><code>vmlaq_f32</code></td><td>a + b·c, deux arrondis</td><td>convolutions et GDN flottants</td></tr>
+  <tr><td><code>vmlal_lane_s16</code></td><td>int32 += int16 × voie d'un vecteur int16</td><td>conv0 entier</td></tr>
+  <tr><td><code>vmull_s8</code>, <code>vmlal_s8</code></td><td>8 produits int8 → int16 (avec accumulation)</td><td>tuiles int8</td></tr>
+  <tr><td><code>vpadalq_s16</code></td><td>somme par paires int16 ajoutée à un int32</td><td>tuiles int8</td></tr>
+  <tr><td><code>vrsqrte</code>, <code>vrsqrts</code></td><td>estimation de 1/√x et étape de Newton</td><td>GDN rapide</td></tr>
+  <tr><td><code>vcvtq</code>, <code>vmovn</code></td><td>conversions flottant ↔ entier, rétrécissement</td><td>quantification</td></tr>
+  </table></li>
+<li><b>Coûts cachés</b> : transfert d'un registre NEON vers un registre ordinaire (<code>vgetq_lane</code>, <code>vmov r, d[x]</code>) ≈ 20 cycles de blocage ; appel de fonction de bibliothèque (<code>rintf</code>) dans une boucle ; débordement de registres (le compilateur range des vecteurs en mémoire).</li>
+<li><b>Compilation</b> : gcc ne vectorise pas le flottant en NEON sans <code>-ffast-math</code>, car NEON met les nombres dénormaux à zéro (non conforme IEEE). Les intrinsics contournent ce blocage. Le Cortex-A9 (VFPv3) n'a pas de multiplication-addition fusionnée : <code>vmla</code> arrondit deux fois, comme le C scalaire.</li>
+</ul>
+
+<h3>N.4 Caches et localité</h3>
+<ul>
+<li>L1 données : 32 Ko par cœur, 4 voies, lignes de 32 octets ; L2 : 512 Ko partagé ; DDR : plusieurs centaines de cycles.</li>
+<li><b>Ensemble de travail</b> : les données réutilisées à court terme doivent tenir dans L1 (≈ 16 à 24 Ko utiles). Exemple : un bloc de sortie de 4 canaux × 32 × 32 flottants = 16 Ko.</li>
+<li><b>Ordre des boucles</b> : terminer un bloc de sorties avant de passer au suivant (blocage) évite de relire les sorties depuis la mémoire.</li>
+<li><b>Conflits</b> : des adresses espacées d'une puissance de 2 (ici 4 Ko entre canaux) tombent dans les mêmes ensembles du cache et se chassent même si le cache n'est pas plein. Remède : recopier les données utiles côte à côte.</li>
+<li><b>Formats</b> : CHW (canal par canal) et HWC (pixel par pixel, canaux contigus). Le produit scalaire sur les canaux, au cœur des convolutions int8, est contigu en HWC.</li>
+</ul>
+
+<h3>N.5 Quantification entière</h3>
+<ul>
+<li><b>Symétrique</b> : x ≈ s · q avec q entier dans [−127, 127] et s l'échelle. Le produit de deux grandeurs quantifiées est un produit d'entiers multiplié par le produit des échelles.</li>
+<li><b>Granularité</b> : une échelle par tenseur (simple) ou par canal (plus précise). Pour les poids, une échelle par canal de sortie se factorise après l'accumulation. Pour les activations, une échelle par canal d'entrée peut être absorbée par les poids de la couche suivante (w′ = w · s<sub>a</sub>[c]) : le calcul entier reste identique.</li>
+<li><b>Calibration</b> : l'échelle est choisie sur des données représentatives ; prendre un centile (99,99 %) plutôt que le maximum ignore les valeurs extrêmes rares et donne plus de niveaux aux valeurs courantes.</li>
+<li><b>Accumulation</b> : produits int8 × int8 ≤ 16 129 ; on accumule en int32. Deux produits tiennent dans un int16, ce qu'exploitent <code>vmull_s8</code> + <code>vmlal_s8</code>.</li>
+<li><b>Arrondi et saturation</b> : arrondi au plus proche pair, bornage à ±127. Le calcul entier est exact et associatif : l'ordre de calcul n'a aucune influence.</li>
+</ul>
+
+<h3>N.6 FPGA et synthèse de haut niveau</h3>
+<ul>
+<li><b>Ressources</b> : LUT (logique), registres, BRAM (blocs de mémoire de 36 Kb, chacun à 2 ports de lecture / écriture), DSP (multiplieurs câblés 25 × 18 bits).</li>
+<li><b>Synthèse de haut niveau (Bambu)</b> : traduit une fonction C en circuit : un séquenceur (machine à états) et un chemin de données. Chaque tableau devient une mémoire ; le nombre de lectures simultanées est limité par ses ports. Sans pipelinage de boucle, le débit vient du parallélisme à l'intérieur d'une itération.</li>
+<li><b>Timing</b> : la fréquence est limitée par le chemin le plus lent entre deux registres ; WNS (marge) positive = respecté. Le routage (longueur des fils) compte souvent plus que la logique quand le circuit est rempli.</li>
+<li><b>Coût d'un circuit</b> : synthèse, placement, routage et bitstream prennent 10 à 15 minutes ici ; chaque essai matériel est donc précédé d'une simulation au cycle près (Bambu + Verilator, quelques minutes).</li>
+</ul>
+
+<h3>N.7 Zynq et LoCod</h3>
+<ul>
+<li><b>PS / PL</b> : processeurs ARM et logique programmable sur la même puce, reliés par des bus AXI. GP0 : le CPU écrit les registres de commande des accélérateurs. HP0 : les accélérateurs lisent et écrivent la DDR.</li>
+<li><b>LoCod</b> : le programme C désigne les fonctions accélérées par <code>FPGA(...)</code> ; les paramètres et résultats sont échangés par une zone de DDR partagée (projetée sans cache via <code>/dev/mem</code>), dont l'adresse est passée à l'accélérateur.</li>
+<li><b>Coût des échanges</b> : chaque accès de l'accélérateur à un champ de la structure est une transaction AXI d'un mot (≈ 440 ns mesurés), et les accélérateurs partagent HP0. Règle de conception : garder en BRAM ce qui est réutilisé, lire chaque donnée une seule fois.</li>
+<li><b>Couple circuit / programme</b> : le programme CPU doit correspondre aux accélérateurs du circuit chargé (nombre, structures).</li>
+</ul>
+
+<h3>N.8 Parallélisme et ordonnancement sous Linux</h3>
+<ul>
+<li><b>pthreads</b> : création (<code>pthread_create</code>, quelques dizaines de µs sur A9), attente (<code>pthread_join</code>), verrous, variables de condition.</li>
+<li><b>Répartition par vol de travail</b> : des exécutants hétérogènes prennent des tâches dans des listes partagées ; ici le FPGA par le début, le CPU par la fin, ce qui équilibre sans connaître les vitesses à l'avance.</li>
+<li><b>Ordonnanceur CFS</b> : partage le temps entre fils ordinaires selon leur priorité (<code>nice</code>, de −20 à 19). Un fil à nice 10 cède largement le processeur à un fil à nice 0 qui se réveille.</li>
+<li><b>Temps réel</b> : un fil <code>SCHED_FIFO</code> passe devant tous les fils ordinaires. Ses temporisations n'ont pas de marge de regroupement (« timer slack » nul) : <code>usleep(1)</code> dure vraiment ≈ 1 µs, et une boucle d'attente active consomme alors un cœur entier.</li>
+<li><b>Plus de fils que de cœurs</b> : un fil qui doit réagir vite (pilote du FPGA) peut attendre qu'un cœur se libère ; priorités et attente programmée corrigent ce délai.</li>
+</ul>
+
+<h3>N.9 Méthodologie de mesure et de vérification</h3>
+<ul>
+<li>Mesurer sur la cible : les caches du PC masquent les défauts de localité ; QEMU émule les instructions NEON à des coûts sans rapport avec le matériel.</li>
+<li>Répéter les mesures (moyenne, minimum, maximum sur plusieurs images et plusieurs passages) : sur la carte, la dispersion est inférieure à 2 %.</li>
+<li>Intégrer le diagnostic au programme : temps par étape, par couche, par exécutant, passage à l'échelle sur 1 et 2 fils, banc d'essai du FPGA.</li>
+<li>Vérifier automatiquement : comparaisons bit à bit entre modes, références calculées par le générateur, qualité de compression sur l'ensemble du jeu de test.</li>
+<li>Estimer avant de mesurer, puis expliquer l'écart : la comparaison estimation / mesure de chaque phase (chapitre de bilan) a guidé la phase suivante.</li>
+</ul>

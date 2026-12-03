@@ -1,0 +1,65 @@
+# ---------------------------------------------------------------
+# Environnements Python (à recréer avec requirements.txt)
+# ---------------------------------------------------------------
+.venv/
+py_env_aidge/
+venv*/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# ---------------------------------------------------------------
+# Fichiers temporaires et journaux
+# ---------------------------------------------------------------
+*.log
+~$*
+Thumbs.db
+desktop.ini
+
+# ---------------------------------------------------------------
+# Résultats de compilation et code généré (recréés par les scripts)
+# ---------------------------------------------------------------
+locod_sandbox/build/
+**/export_ga_*/
+locod_sandbox/**/ga_locod.c
+locod_sandbox/aidge_locod/aidge_locod.c
+locod_sandbox/balle/balle_locod.c
+
+# ---------------------------------------------------------------
+# Poids entraînés et modèles ONNX (recréés par les scripts
+# export_onnx.py, ou publiés à part : voir README)
+# ---------------------------------------------------------------
+*.pth
+*.pth.tar
+*.onnx
+
+# ---------------------------------------------------------------
+# Données et contenus tiers
+# ---------------------------------------------------------------
+# Jeu d'images d'entraînement / de test
+deepgreen/Dataset/
+DataSet/
+# Dépôt externe LoCod (https://github.com/viveris/LoCod)
+LoCod/
+# Copie des tutoriels officiels Aidge
+tutoriels/
+# Articles scientifiques (droits des éditeurs) : références dans le README
+docs/1354612.pdf
+docs/ERTS2026_paper_42.pdf
+docs/balle17a-final.pdf
+docs/articles_balle/
+
+# ---------------------------------------------------------------
+# Ancienne copie de export_aidge/
+# ---------------------------------------------------------------
+deepgreen/
+
+# ---------------------------------------------------------------
+# Non publiés pour l'instant
+# ---------------------------------------------------------------
+# Rapport de failles : en attente du traitement par l'équipe Aidge
+contributions_aidge/RAPPORT_FAILLES_AIDGE.md
+# Notes personnelles (contiennent des adresses internes Viveris
+# et des détails de configuration de la carte et du poste)
+NOTES_PROJET.md
+Aidge_guide_tutoriels.docx

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Codeur de Ballé sur PYNQ-Z2 — Chronologie complète</title>
+<link rel="stylesheet" href="_style_rapport.css">
+<style>
+@page{size:A4;margin:20mm 16mm 18mm 16mm;
+  @top-left{content:"Challenge AIDGE — Codeur de Ballé sur PYNQ-Z2";font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}
+  @top-right{content:"Chronologie complète détaillée — v1.0";font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}
+  @bottom-center{content:"Page " counter(page) " / " counter(pages);font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}}
+@page :first{@top-left{content:none}@top-right{content:none}@bottom-center{content:none}}
+.phase{background:#123c69;color:#fff;padding:10px 14px;margin:0 0 12px;border-radius:4px}
+.phase .n{font-size:9pt;letter-spacing:.1em;text-transform:uppercase;opacity:.85}
+.phase .tt{font-size:16pt;font-weight:700}
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="band">
+    <div class="kicker">Challenge AIDGE — Viveris / CNES</div>
+    <h1>Codeur d'images de Ballé sur PYNQ-Z2</h1>
+    <div class="st">Chronologie complète détaillée : chaque étape, chaque mesure, chaque décision, de l'export Aidge brut à la solution finale</div>
+  </div>
+  <div>
+    <table>
+      <tr><td>Type de document</td><td>Historique technique détaillé (document 3 sur 3)</td></tr>
+      <tr><td>Documents associés</td><td>1 — Synthèse ; 2 — Solution finale détaillée</td></tr>
+      <tr><td>Modèle</td><td>Codeur g_a de <i>bmshj2018-factorized</i> (CompressAI, qualité 3)</td></tr>
+      <tr><td>Cible</td><td>PYNQ-Z2 (Zynq-7020 : 2 × Cortex-A9 à 650 MHz + FPGA Artix-7)</td></tr>
+      <tr><td>Outils</td><td>Aidge 0.10.1, Aidge Export Acetone 0.4.0a0, LoCod (portage PYNQ-Z2), Bambu, Vivado 2026.1, SDK PetaLinux 2024.1</td></tr>
+      <tr><td>Version / date</td><td>1.0 — 26 novembre 2026 (remplace la documentation technique v1.0 du 6 novembre 2026)</td></tr>
+    </table>
+    <p class="small" style="margin-top:14px">Le document suit l'ordre réel des travaux. Chaque phase indique la situation de départ, l'analyse, les modifications, les vérifications, les résultats mesurés et ce qu'on en a retenu. Les estimations faites avant chaque mesure sont conservées et comparées aux résultats : les écarts sont une partie importante de l'enseignement.</p>
+  </div>
+</div>
+
+<div class="toc">
+<h2>Sommaire</h2>
+<ol>
+<li><a href="#p0">Contexte, cible et point de départ</a></li>
+<li><a href="#p1">Phase 1 — Optimisation du modèle dans Aidge et premier export Acetone</a></li>
+<li><a href="#p2">Phase 2 — Premiers noyaux de convolution</a></li>
+<li><a href="#p3">Phase 3 — Deuxième passe Aidge et noyaux NEON pour le Cortex-A9</a></li>
+<li><a href="#p4">Phase 4 — Premier portage LoCod CPU + FPGA</a></li>
+<li><a href="#p5">Phase 5 — Premières mesures sur la carte et corrections CPU</a></li>
+<li><a href="#p6">Phase 6 — Répartition adaptative</a></li>
+<li><a href="#p7">Phase 7 — Produit matriciel int8, conv0 entier, banc d'essai FPGA</a></li>
+<li><a href="#p8">Phase 8 — Accélérateur FPGA v2</a></li>
+<li><a href="#p9">Phase 9 — GDN corrigé au niveau assembleur, priorités</a></li>
+<li><a href="#p10">Phase 10 — Essai à 150 MHz</a></li>
+<li><a href="#p11">Phase 11 — Mode flux et partage réglable</a></li>
+<li><a href="#p12">Travaux connexes</a></li>
+<li><a href="#p13">Bilan : estimations contre mesures, enseignements, suite</a></li>
+</ol>
+<h3>Annexes</h3>
+<ul style="list-style:none;padding-left:18px;line-height:1.42;font-size:10.2pt">
+<li><a href="#aA">A — Toutes les mesures sur la carte</a></li>
+<li><a href="#aB">B — Mesures sur PC et en simulation</a></li>
+<li><a href="#aC">C — Anomalies relevées dans les outils</a></li>
+<li><a href="#aD">D — Glossaire</a></li>
+</ul>
+</div>
+
+<!-- ============================================================ CONTEXTE -->
+<h2 class="chap" id="p0">Contexte, cible et point de départ</h2>
+<h3>Le challenge</h3>
+<p>« Aidge in space » : compresser les images transmises entre un rover lunaire et la plateforme spatiale avec un réseau de neurones de compression de J. Ballé, exécuté sur une cible CPU / FPGA spatialisable. Mesures demandées : performances de compression, encombrement mémoire, charge CPU ; objectif : optimiser le modèle et les échanges PS / PL du code généré. Seul le codeur s'exécute à bord. Jeu de données : 10 880 images 64 × 64 RGB (9 633 apprentissage, 1 249 test).</p>
+
+<h3>La carte PYNQ-Z2</h3>
+<figure>
+<svg width="640" height="230" viewBox="0 0 640 230" font-family="Segoe UI,Arial" font-size="11">
+  <rect x="10" y="10" width="620" height="210" rx="8" fill="#f7f9fc" stroke="#9aa9bb"/>
+  <text x="20" y="28" font-weight="bold" fill="#123c69">Zynq-7020</text>
+  <rect x="25" y="40" width="250" height="120" rx="6" fill="#e3edf8" stroke="#2a5d8f"/>
+  <text x="35" y="58" font-weight="bold" fill="#123c69">PS (Processing System)</text>
+  <rect x="40" y="68" width="100" height="36" rx="4" fill="#fff" stroke="#2a5d8f"/><text x="50" y="84">Cortex-A9 n°0</text><text x="50" y="98" font-size="9.5">650 MHz, NEON</text>
+  <rect x="155" y="68" width="100" height="36" rx="4" fill="#fff" stroke="#2a5d8f"/><text x="165" y="84">Cortex-A9 n°1</text><text x="165" y="98" font-size="9.5">650 MHz, NEON</text>
+  <rect x="40" y="112" width="215" height="22" rx="4" fill="#fff" stroke="#2a5d8f"/><text x="95" y="127">Cache L2 partagé 512 Ko</text>
+  <text x="35" y="152" font-size="9.5">ports : M_AXI_GP0 (registres), S_AXI_HP0 (DDR)</text>
+  <rect x="345" y="40" width="270" height="120" rx="6" fill="#edf8f1" stroke="#2e9a5b"/>
+  <text x="355" y="58" font-weight="bold" fill="#1d6b40">PL (FPGA Artix-7), 100 MHz</text>
+  <rect x="360" y="68" width="245" height="40" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="370" y="92" font-size="10">accélérateurs générés par Bambu (4 puis 2)</text>
+  <text x="360" y="128" font-size="9.5">53 200 LUT, 140 BRAM de 36 Kb, 220 DSP</text>
+  <text x="360" y="143" font-size="9.5">registres de commande LoCod @ 0x43C00000</text>
+  <line x1="275" y1="80" x2="345" y2="80" stroke="#555"/><text x="283" y="74" font-size="9">GP0</text>
+  <line x1="345" y1="120" x2="275" y2="120" stroke="#555"/><text x="287" y="114" font-size="9">HP0 (64 bits)</text>
+  <rect x="150" y="178" width="340" height="30" rx="5" fill="#fff4e0" stroke="#d08b16"/><text x="200" y="197">DDR3 512 Mo, partagée entre PS et PL</text>
+  <line x1="150" y1="160" x2="200" y2="178" stroke="#555"/><line x1="480" y1="160" x2="440" y2="178" stroke="#555"/>
+</svg>
+<figcaption>Figure 0.1 — Architecture de la PYNQ-Z2 telle qu'utilisée par le portage LoCod du projet.</figcaption>
+</figure>
+
+<h3>La chaîne d'outils</h3>
+<ul>
+<li><b>Aidge</b> (Eclipse) : graphe du réseau, recettes de transformation, exécution de référence (backend CPU), gestion mémoire, exports.</li>
+<li><b>Aidge Export Acetone</b> : code C générique produit nœud par nœud par des gabarits Jinja.</li>
+<li><b>LoCod</b> (Viveris / CNES) : à partir d'un fichier C unique, programme CPU, accélérateurs (Bambu) et circuit (Vivado). Une fonction est placée sur le FPGA par la macro <code>FPGA(fonction, &amp;param, &amp;result, numéro)</code>.</li>
+</ul>
+
+<h3>Le codeur g_a et son coût</h3>
+<table class="num">
+<tr><th>Couche</th><th>Entrée → sortie</th><th>MAC d'origine</th></tr>
+<tr><td>conv0 5×5/2</td><td>3×64×64 → 128×32×32</td><td>9 830 400</td></tr>
+<tr><td>GDN 1 (Conv 1×1)</td><td>128×32×32</td><td>16 777 216</td></tr>
+<tr><td>conv2 5×5/2</td><td>128×32×32 → 128×16×16</td><td>104 857 600</td></tr>
+<tr><td>GDN 3</td><td>128×16×16</td><td>4 194 304</td></tr>
+<tr><td>conv4 5×5/2</td><td>128×16×16 → 128×8×8</td><td>26 214 400</td></tr>
+<tr><td>GDN 5</td><td>128×8×8</td><td>1 048 576</td></tr>
+<tr><td>conv6 5×5/2</td><td>128×8×8 → 192×4×4</td><td>9 830 400</td></tr>
+<tr><td><b>Total</b></td><td></td><td><b>172 752 896</b></td></tr>
+</table>
+<p>GDN : y<sub>c</sub> = x<sub>c</sub> / √(β<sub>c</sub> + Σ<sub>i</sub> γ<sub>c,i</sub> x<sub>i</sub>²). Le fichier <code>ga.onnx</code> la réécrit en <code>Mul</code> → <code>Conv</code> 1×1 → <code>Sqrt</code> → <code>Div</code>. 1 493 312 paramètres (5,97 Mo en float32).</p>
+
+<h3>Travaux antérieurs repris</h3>
+<ul>
+<li><code>export_ga_test/</code> : premier export Acetone du codeur, sans optimisation.</li>
+<li><code>locod_sandbox/aidge_locod/</code> : cet export placé dans LoCod, les 4 convolutions flottantes sur FPGA.</li>
+<li><code>locod_sandbox/balle/</code> : portage LoCod int8 (conv2/4/6 sur 4 accélérateurs identiques par tuiles de 16 canaux × 4×4), circuit validé à 100 MHz. Son accélérateur a été réutilisé en phase 4.</li>
+</ul>
+
+<h3>Environnement de travail</h3>
+<table class="kv">
+<tr><td>Poste</td><td>Windows 11, projet sur la clé D:, WSL2 Ubuntu 22.04 (gcc 11.4)</td></tr>
+<tr><td>Aidge</td><td><code>py_env_aidge</code> : aidge_core, backend_cpu, onnx, quantization, export_cpp 0.10.1</td></tr>
+<tr><td>Acetone</td><td>aidge_export_acetone 0.4.0a0 installé depuis le dépôt Eclipse, dépendance acetone_nnet 1.0.post1</td></tr>
+<tr><td>Évaluation</td><td><code>venv_compressai</code> (WSL) : PyTorch, CompressAI 1.2.8</td></tr>
+<tr><td>ARM</td><td>image Docker <code>sdk_pynqz2</code> (gcc 12.2), QEMU avec la copie du système de la carte</td></tr>
+<tr><td>FPGA</td><td>LoCod + portage PYNQ-Z2, Bambu (Docker <code>locod-panda</code>), Vivado 2026.1</td></tr>
+</table>

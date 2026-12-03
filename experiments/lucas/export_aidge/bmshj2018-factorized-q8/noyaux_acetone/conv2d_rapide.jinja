@@ -1,0 +1,14 @@
+{#- Conv2D / PaddedConv2D pour Aidge Export Acetone : appel du noyau conv_f32 de noyaux_ga.h
+    (NEON explicite sur Cortex-A9, 2 fils, bit a bit identique a Aidge). -#}
+{%- filter indent(width=4, first=False) %}
+// {{ name }} : Conv2D {{ kernel_dims[0] }}x{{ kernel_dims[1] }} pas {{ stride_dims[0] }}, {{ X.shape[1] }} -> {{ Y.shape[1] }} canaux, {{ X.shape[-2] }}x{{ X.shape[-1] }} -> {{ Y.shape[-2] }}x{{ Y.shape[-1] }} (noyaux_ga.h)
+{{ Y.ctype }} *{{ Y.name }} = ({{ Y.ctype }}*) (mem + {{ mem_info_offset[0] }});
+{%- if kernel_dims[0] != kernel_dims[1] or stride_dims[0] != stride_dims[1] or dilation_dims[0] != 1 or dilation_dims[1] != 1
+      or padding_dims[0] != padding_dims[1] or padding_dims[0] != padding_dims[2] or padding_dims[0] != padding_dims[3] or padding_value != 0 %}
+#error "conv2d_rapide.jinja : noyau carre, pas egaux, dilatation 1 et remplissage symetrique par 0 seulement"
+{%- endif %}
+conv_f32({{ X.name }}, {{ X.shape[1] }}, {{ X.shape[-2] }}, {{ X.shape[-1] }},
+         {{ W.name }}, {% if B is not none %}{{ B.name }}{% else %}NULL{% endif %},
+         {{ Y.name }}, {{ Y.shape[1] }}, {{ Y.shape[-2] }}, {{ Y.shape[-1] }},
+         {{ kernel_dims[0] }}, {{ stride_dims[0] }}, {{ padding_dims[0] }});
+{% endfilter %}

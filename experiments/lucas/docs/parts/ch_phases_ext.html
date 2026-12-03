@@ -1,0 +1,362 @@
+<!--@@p1-->
+<h3>1.7 Déroulé détaillé</h3>
+<ol>
+<li><b>Lecture du tutoriel 26</b> (YOLOv8 exporté par Acetone) pour l'API : <code>aix.load_onnx</code>, <code>aix.has_native_coverage</code>, <code>set_backend("cpu")</code>, <code>set_datatype(float32)</code>, <code>forward_dims</code>, <code>SequentialScheduler</code>.</li>
+<li><b>Installation d'Acetone</b> : <code class="w">pip install git+https://gitlab.eclipse.org/eclipse/aidge/aidge_export_acetone.git</code>. Plus de 10 minutes (dépendance <code>acetone_nnet</code> tirée de la branche <code>aidge-integration</code> du dépôt ONERA, Python ≥ 3.12 exigé). Lancée en arrière-plan ; l'analyse du modèle a été menée pendant ce temps.</li>
+<li><b>Inspection du graphe</b> chargé dans Aidge : couverture native complète.</li>
+<li><b>Types gérés par l'export</b> : toutes les déclarations <code>@ExportLibAcetone.register</code> portent <code>IOSpec(dtype.float32)</code>. Conséquence posée dès ce moment : aucune quantification entière ne peut passer par Acetone.</li>
+<li><b>Analyse des poids</b> (tableau 1.2), repérage de conv6 (71,7 % de poids quasi nuls), puis étude par canal.</li>
+<li><b>Étude des canaux morts</b> avec CompressAI sur le jeu de test (méthode ci-dessous).</li>
+<li><b>Premier export</b> : écart nul sur les canaux actifs, mais mémoire déclarée incohérente (6,29 Mo, plus que la somme des tenseurs) ; lecture du code C produit et correction (1.4).</li>
+<li><b>Génération d'un <code>main.c</code></b> par le script : lecture de l'entrée et écriture de la sortie en binaire, comparaison à la référence Aidge, option <code>--bench N</code> (N inférences chronométrées, moyenne).</li>
+<li><b>Compilation dans WSL</b> (gcc <code>-O2</code>) et comparaison à l'ancien export non optimisé de l'équipe (<code>export_ga_test</code>) : 196 ms contre 182 ms. L'élagage ne suffisait pas : le temps venait du gabarit de convolution.</li>
+<li><b>Essai du dépliage</b> <code>PaddedConv2D</code> → <code>Pad</code> + <code>Conv2D</code> ; les nœuds créés n'ont pas de nom, refusé par l'export : nommage ajouté par le script ; résultat numérique faux (1.5), retiré.</li>
+<li><b>Banc des trois versions</b> (export d'origine, export élagué, export élagué déplié) avec le même compilateur, <code>-O2</code> et <code>-O3</code>, 20 inférences chacune.</li>
+<li><b>Compilation croisée ARM</b> avec le SDK de la carte : avertissements sans gravité, provenant de tests de bord inutiles générés par Acetone dans les convolutions 1×1 du GDN.</li>
+<li><b>Documentation</b> : README du dossier d'export, section 12 de <code>NOTES_PROJET.md</code>.</li>
+</ol>
+<h3>1.8 Graphe chargé dans Aidge</h3>
+<pre>PaddedConv2D data_0_Conv   [entree, data_0_weight, data_0_bias]
+Mul          data_1_Mul    [PaddedConv2D, PaddedConv2D]          x * x
+Conv2D       data_1_Conv   [Mul, data_1_gamma, data_1_beta]      beta + gamma . x^2   (1x1)
+Sqrt         data_1_Sqrt   [Conv2D]
+Div          data_1_Div    [PaddedConv2D, Sqrt]                  x / sqrt(...)
+PaddedConv2D data_2_Conv   ...  (meme motif pour les couches 3 et 5)
+PaddedConv2D data_6_Conv   [Div, data_6_weight, data_6_bias]     sortie 192 x 4 x 4</pre>
+<p>Le GDN est exprimé par quatre opérateurs ONNX standard (script <code>export_balle.py</code> de l'équipe, classe <code>XGDN</code>), avec γ et β déjà reparamétrés : la forme exportée est directement x / √(β + γ·x²).</p>
+<h3>1.9 Méthode de l'étude des canaux morts</h3>
+<ol>
+<li>Calcul de Σ|w| par canal de sortie de conv6 : aucun canal sous 0,01 ; 139 canaux sous 0,1 ; les mêmes 139 sous 1. Seuil retenu : 0,1.</li>
+<li>Passage des 1 248 images de test dans <code>g_a</code> du modèle CompressAI d'origine (lots de 64).</li>
+<li>Symboles quantifiés comme le codeur : s = round(y − médiane), la médiane étant celle du goulot d'entropie (<code>entropy_bottleneck._get_medians()</code>).</li>
+<li>Résultat : sur les 139 canaux, une seule valeur de symbole rencontrée, 0, pour toutes les images ; écart maximal de y au biais du canal 9,2·10<sup>−5</sup>.</li>
+<li>Marge : 0,5 − max |biais − médiane| = 0,4997. Il faudrait un écart environ 5 000 fois plus grand que celui observé pour qu'un symbole change.</li>
+</ol>
+<h3>1.10 Conséquence pour le sol</h3>
+<p>Le codeur ne produit plus que 53 × 4 × 4 valeurs. Pour décoder avec le modèle d'origine, le sol remet la médiane dans les 139 canaux retirés : la liste des canaux actifs et les 192 médianes sont dans <code>canaux_latents.json</code>, et le <code>main.c</code> généré contient la fonction de reconstruction. Le codeur entropique de la carte n'a que 53 canaux à coder.</p>
+<h3>1.11 Reproduire</h3>
+<pre>cd D:\aidge_project\export_aidge\bmshj2018-factorized
+..\..\py_env_aidge\Scripts\python.exe optim_export_acetone.py</pre>
+
+<!--@@p2-->
+<h3>2.7 Déroulé détaillé</h3>
+<ol>
+<li><b>Mécanisme de remplacement</b> : Acetone charge chaque gabarit par son chemin, enregistré dans la classe d'export du nœud. Le script fournit son propre fichier <code>conv2d_rapide.jinja</code> en remplaçant ce chemin à l'exécution : le paquet installé n'est jamais modifié.</li>
+<li>Option <code>--noyau-acetone</code> ajoutée au script pour régénérer avec le gabarit d'origine et comparer.</li>
+<li>Contrôle du code généré : les bornes écrites en constantes ont été relues sur conv2 (1..16 pour la position (0, 0), etc.).</li>
+<li>Blocs de 4 canaux (25 ms en <code>-O3</code>), puis essai de blocs de 8 (26,6 ms) : abandonné.</li>
+<li>Compilation avec le SDK PetaLinux, comptage des boucles vectorisées (<code>-fopt-info-vec</code>) : 129 avec <code>-ffast-math</code>, 10 sans.</li>
+<li>Exécution du binaire ARM sous QEMU avec la sysroot de la carte (<code>qemu-arm -L ~/sysroot_pynqz2</code>) : résultat correct ; le temps sous émulation n'a pas de sens.</li>
+<li>Deux binaires ARM rangés dans <code>bin/</code> : <code>run_export_arm</code> (avec <code>-ffast-math</code>, le plus rapide) et <code>run_export_arm_exact</code> (sans, identique bit à bit à Aidge).</li>
+<li>Vérification sur 300 images de test contre <code>ga.onnx</code> exécuté dans Aidge : 0 symbole différent sur 921 600, avec et sans <code>-ffast-math</code>.</li>
+</ol>
+<p class="small">Point d'attention noté dans le README : relancer le script d'export efface tout le dossier, y compris <code>bin/</code> ; les binaires ARM doivent alors être recompilés.</p>
+<h3>2.8 Questions de l'équipe et réponses</h3>
+<table>
+<tr><th>Question</th><th>Réponse apportée</th></tr>
+<tr><td>« N'est-il pas censé y avoir qu'un lancement ? » (à propos du tableau 2.5)</td><td>Le tableau compare 6 programmes (2 codes × 3 options de compilation), pas plusieurs lancements. Chaque case est le temps d'une compression d'une image 64×64, moyenné sur 20 compressions pour lisser les perturbations du système. Le 124 ms de l'ancien code en dernière ligne vient de <code>-march=native</code>, dont l'ancien code profite mal.</td></tr>
+<tr><td>« Donc sur PC on a 20 ms ? »</td><td>Oui : un seul cœur, sous WSL, ±2 ms selon les mesures, pour le réseau <code>g_a</code> seul (sans codage entropique). La carte sera nettement plus lente.</td></tr>
+<tr><td>« Comment je le lance moi-même ? »</td><td>Copie du dossier dans le système de fichiers Linux, compilation <code>gcc -O3 -ffast-math -march=native -I dnn -I dnn/include main.c dnn/src/forward.c -lm -o rapide</code>, puis <code>./rapide</code> (test) et <code>./rapide --bench 20</code> (temps). La ligne affichée donne l'écart avec Aidge (≈ 7,6·10<sup>−6</sup> avec <code>-ffast-math</code>, 0 sans) et le temps moyen.</td></tr>
+<tr><td>« On peut faire mieux que 20 ? »</td><td>Oui, mais c'est la carte qui compte. Le codeur fait ≈ 143 M MAC ; le PC n'utilise que 10 à 20 % de sa puissance sur un cœur. Sur le Cortex-A9, même un code parfait ne descendrait pas sous ≈ 100 ms sur un cœur. Pistes proposées, dans l'ordre : 2 cœurs, mesure par couche (conv2 ≈ 70 % des calculs), accumulateurs en registres ou produit matriciel, fusion du GDN, puis int8 + FPGA via LoCod (hors Acetone).</td></tr>
+</table>
+
+<!--@@p3-->
+<h3>3.6 Déroulé détaillé</h3>
+<ol>
+<li>Lecture de <code>locod.sh</code> et de l'image Docker du SDK (<code>sdk_pynqz2</code>) pour établir les contraintes de compilation (3.1).</li>
+<li>Étude des γ (<code>etude_gamma.py</code>) : élagage à plusieurs seuils, absolus et relatifs, puis compression complète des 1 248 images de test avec CompressAI et comptage des symboles différents (tableau 3.2).</li>
+<li>Fusion du GDN : écriture de la requête, contrôle qu'Aidge sait exécuter le graphe à 7 nœuds (comparaison des sorties avant et après fusion).</li>
+<li>Déclaration du nouveau méta-opérateur à Acetone (<code>register_metaop</code>), vérification de la façon dont Acetone gère les <code>#include</code> des nœuds (le fichier de noyaux est inclus une fois par <code>forward.c</code>).</li>
+<li>Écriture de <code>noyaux_ga.h</code>, puis des deux gabarits Jinja qui l'appellent (convolution et GDN).</li>
+<li>Branchement dans le script : élagage des γ, fusion, nœud d'export GDN, gabarits, correctif mémoire.</li>
+<li>Le README de l'export, qui aurait été effacé à chaque régénération du dossier, est rangé à côté du script (<code>noyaux_acetone/README_export.md</code>) et recopié par le script dans l'export.</li>
+<li>Export complet relancé de bout en bout pour valider le script modifié, puis recompilation du binaire ARM.</li>
+</ol>
+<h3>3.7 Bilan communiqué à l'équipe à la fin de la phase</h3>
+<table class="num">
+<tr><th>Indicateur</th><th>Avant</th><th>Après</th></tr>
+<tr><td>Nœuds de calcul</td><td>16</td><td>7</td></tr>
+<tr><td>Mémoire de travail</td><td>1,57 Mo</td><td>1,05 Mo</td></tr>
+<tr><td>Compression (1 248 images)</td><td>0,3103 bpp / 30,45 dB</td><td>identique (0 symbole différent sur 3,8 M)</td></tr>
+<tr><td>Temps PC</td><td>25 ms (1 fil, <code>-O3</code>)</td><td>8,3 ms (2 fils) ; 15 ms sur 1 fil</td></tr>
+</table>
+
+<!--@@p4-->
+<h3>4.7 Raisonnement des estimations</h3>
+<ul>
+<li><b>Volume</b> : ≈ 150 M MAC par image, dont 70 % pour conv2 ; conv0 et GDN, restant sur le CPU, ≈ 17 M.</li>
+<li><b>CPU flottant</b> : NEON fait au mieux 2 MAC par cycle et par cœur ; avec 40 à 60 % de ce maximum (chargements, boucles), 1 à 1,5 G MAC/s sur 2 cœurs, d'où 100 à 170 ms pour A.</li>
+<li><b>CPU int8</b> : 1,5 à 2 fois le flottant ; convolutions 45 à 70 ms, plus 20 à 25 ms pour conv0, GDN et quantification, d'où 70 à 100 ms pour B.</li>
+<li><b>FPGA</b> : 2,5 ms par tuile en simulation Bambu ; 164 tuiles sur 4 accélérateurs ≈ 100 ms de calcul. Les lectures DDR mot par mot, sur un port partagé, sont presque absentes de la simulation : 20 à 100 ms ajoutés, d'où 140 à 230 ms pour C. Le FPGA seul serait plus lent que le CPU : 6,5 fois moins vite en fréquence, accélérateurs générés automatiquement.</li>
+<li><b>Mode D</b> : le FPGA prendrait 20 à 30 % des tuiles ; gain de 15 à 30 % sur B, d'où 55 à 80 ms.</li>
+<li><b>Mise à l'échelle</b> : à ≈ 60 ms par tuile 64×64, une image de 1024×1024 (256 tuiles) prendrait ≈ 15 s.</li>
+</ul>
+<p>Facteurs de risque annoncés : FPGA bien plus lent que prévu (D proche de B, presque toutes les tuiles au CPU), code NEON moins efficace sur le vrai Cortex-A9, coût de la copie des tuiles vers la mémoire partagée non cachée. Les trois se sont produits (phase 5).</p>
+<h3>4.8 Mise en service sur la carte</h3>
+<ul>
+<li><b>Fichiers</b> : <code>fpga.bin</code> (ordre d'octets attendu par la carte, mot de synchronisation <code>66 55 99 AA</code> vérifié) et <code>locod-cpu</code>, dans <code>locod_sandbox/build/aidge_locod_optim/</code>.</li>
+<li><b>Programme recompilé après le circuit</b> : le circuit avait été lancé avec une version antérieure du programme CPU (quantification par couche). Le circuit ne dépendant pas de la quantification, seul <code>locod-cpu</code> a été recompilé avec les options exactes de <code>locod.sh</code>.</li>
+<li><b>Lancement</b> (en root, accès à <code>/dev/mem</code>) : <code>fpgautil -b fpga.bin</code>, puis <code>./locod-cpu [image] [sortie]</code>.</li>
+<li><b>Sans argument</b> : image de test intégrée (<code>0300724_000.png</code>), comparée à la référence Python calculée à la génération.</li>
+<li><b>Avec une image</b> : 64×64 exactement ; PNG 8 bits non entrelacé (RGB, RGBA avec alpha ignoré, niveaux de gris, palette), PPM binaire P6, ou <code>.bin</code> de 3×64×64 float32 dans [0, 1]. Le format est reconnu par l'extension. Conversion d'autres images : <code>image_vers_ppm.py</code> (recadrage central puis redimensionnement).</li>
+<li><b>Sortie</b> : <code>latents.bin</code>, 53×4×4 float32 du mode D (848 valeurs, 3 392 octets).</li>
+<li><b>Sans circuit chargé</b> : A et B s'exécutent, puis le programme échoue à l'initialisation de LoCod ou attend indéfiniment un accélérateur.</li>
+</ul>
+
+<!--@@p5-->
+<h3>5.6 Ce que le diagnostic devait trancher</h3>
+<table>
+<tr><th>Question posée avant la mesure</th><th>Interprétation prévue</th><th>Réponse de la carte (version 2)</th></tr>
+<tr><td>Combien de cœurs Linux voit-il ?</td><td>1 expliquerait une grande partie de l'écart</td><td>2</td></tr>
+<tr><td>A et B sur 1 fil contre 2 fils</td><td>proches : mémoire limitante ; ×2 : calcul limitant</td><td>×1,9 : les 2 cœurs travaillent</td></tr>
+<tr><td>Mode C : préparation contre attente</td><td>préparation lourde : corrigeable sans circuit ; attente : refaire l'accélérateur</td><td>20,5 ms contre 270,4 ms : l'accélérateur</td></tr>
+</table>
+<h3>5.7 Vérifications avant envoi (version 2)</h3>
+<pre>=== PC, sans LoCod (-O2)
+A. flottant, tout CPU (= Aidge)    :     9.6 ms
+B. int8, convolutions CPU seul     :    42.6 ms  (conv0+GDN 2.4 | conv2/4/6 40.3, tuiles CPU 164 / FPGA 0)
+C. int8, convolutions FPGA seul    :    53.7 ms  (conv0+GDN 2.0 | conv2/4/6 51.7, tuiles CPU 0 / FPGA 164)
+D. int8, convolutions FPGA + CPU   :    24.8 ms  (conv0+GDN 1.9 | conv2/4/6 22.8, tuiles CPU 94 / FPGA 70)
+int8 : B, C et D identiques bit a bit : OUI
+int8 / flottant : ecart max 0.278, symboles differents 8 / 848
+A / Python flottant : ecart max 3.05e-05, symboles differents 0
+D / Python int8     : ecart max 0.00e+00, symboles differents 0
+=== Simulation LoCod : D 23.3 ms (tuiles CPU 101 / FPGA 63), memes controles OK
+=== ARM Cortex-A9 (SDK, -O2), sous QEMU : A 595.4 | B 219.6 | C 699.1 | D 197.1 ms, controles OK</pre>
+<p>Les temps sous QEMU ne présument pas de la carte (émulation). Ce qui compte à chaque version : les quatre contrôles identiques sur les trois plateformes. Le circuit n'ayant pas changé, seul <code>locod-cpu</code> a été remplacé sur la carte.</p>
+
+<!--@@p6-->
+<h3>6.4 Estimation détaillée et vérification a posteriori</h3>
+<table>
+<tr><th>Poste</th><th>Prévu</th><th>Mesuré</th></tr>
+<tr><td>conv6 en D</td><td>9,8 → ≈ 3 ms (le FPGA ne prend plus ses 4 tuiles)</td><td>2,5 ms</td></tr>
+<tr><td>conv4 en D</td><td>23 → ≈ 20 ms</td><td>24,2 ms</td></tr>
+<tr><td>conv2 en D</td><td>peu de changement (FPGA 2,6 fois plus lent, fil pilote gênant)</td><td>78,3 → 70,9 ms</td></tr>
+<tr><td>Convolutions de B</td><td>103 → ≈ 80 ms si le débordement de registres coûtait cher, sinon inchangé</td><td>91,5 ms (cas intermédiaire)</td></tr>
+<tr><td>Tuile CPU</td><td>≈ 1,25 ms par fil avant correction</td><td>1,10 ms par fil</td></tr>
+</table>
+<h3>6.5 Décomposition du mode B et chantiers décidés</h3>
+<table>
+<tr><th>Poste (B = 137 ms)</th><th>Temps</th><th>Constat</th></tr>
+<tr><td>conv0 flottant</td><td>23 ms</td><td>9,8 M MAC seulement : très inefficace</td></tr>
+<tr><td>GDN</td><td>19,5 ms</td><td>dont ≈ 4 ms de racines et divisions</td></tr>
+<tr><td>Quantification</td><td>3,3 ms</td><td>correcte</td></tr>
+<tr><td>conv2/4/6 int8</td><td>91,5 ms</td><td>≈ 1,15 MAC par cycle, loin des capacités NEON</td></tr>
+<tr><td>FPGA</td><td>7,46 ms par tuile</td><td>13 fois plus lent qu'un cœur</td></tr>
+</table>
+<p>Chantiers retenus, sans changer le circuit, par rendement décroissant : produit matriciel int8 au format HWC (gain visé ×3), conv0 en entiers (23 → ≈ 4 ms visé), poids en registre NEON dans les noyaux flottants (gain incertain, bit à bit conservé). Ils forment la phase 7.</p>
+<h3>6.6 Vérifications avant envoi (version 3)</h3>
+<pre>=== PC, sans LoCod (-O2)
+A 10.3 | B 71.5 | C 52.8 | D 31.6 ms (tuiles CPU 72 / FPGA 92)
+B : conv0 0.8 ms, GDN 0.9 ms, quantification 0.3 ms
+=== Simulation LoCod
+A 9.9 | B 62.6 | C 55.4 | D 32.4 ms (tuiles CPU 83 / FPGA 81)
+duree d'une tuile : CPU 0.73 ms par fil (B) | FPGA 1.27 ms par accelerateur, 4 en parallele (C)
+=== ARM Cortex-A9 sous QEMU
+A 574.2 | B 214.9 | C 684.1 | D 189.5 ms (tuiles CPU 135 / FPGA 29)
+B : conv0 39.8 ms, GDN 27.4 ms, quantification 12.2 ms
+Partout : B = C = D bit a bit ; A / Python 0 symbole different ; D / Python ecart 0 ; Verification : OK</pre>
+<p class="small">Sur PC, la tuile int8 n'a pas de chemin x86 vectoriel : B y est plus lent que C, ce qui ne dit rien de la carte. En simulation, l'« accélérateur » est le code C exécuté par le PC.</p>
+
+<!--@@p7-->
+<h3>7.7 Réponse à « pourquoi le FPGA n'apporte plus rien »</h3>
+<ul>
+<li>Le FPGA n'est pas en panne : il calcule juste et toujours à la même vitesse. Bambu estime 2,5 ms par tuile ; la carte en met 7,46. L'écart vient des lectures en DDR : 3 872 mots lus un par un par tuile, sur un seul port HP0 partagé, chaque accélérateur relisant la même entrée.</li>
+<li>Pendant ce temps, le CPU a accéléré (≈ 0,5 ms par tuile sur 2 cœurs) : la répartition adaptative donne logiquement peu de tuiles au FPGA ; lui en imposer davantage ralentirait l'ensemble.</li>
+<li>Le banc d'essai a été ajouté pour départager deux causes : si 4 tuiles simultanées coûtent autant qu'une seule, la latence de chaque lecture domine (solution : tuiles plus grandes, 8×8) ; si elles coûtent 4 fois plus, la contention sur le port domine (solution : 1 ou 2 accélérateurs plus larges qui lisent l'entrée une seule fois).</li>
+</ul>
+<p>Résultat intermédiaire (4,24 ms seul, 6,95 ms pour 4) : les deux effets existent, avec ≈ 1,7 ms de lecture sérialisée par tuile. Le calcul des poids relus (≈ 110 ms par image en mode C) a désigné la cause principale.</p>
+<h3>7.8 Vérifications avant envoi (version 4)</h3>
+<pre>=== PC : D 22.5 ms (tuiles CPU 113 / FPGA 51)
+banc FPGA (conv2) : 1 accelerateur seul 0.31 ms par tuile | 4 accelerateurs ensemble 1.26 ms pour 4 tuiles
+=== Simulation LoCod : D 21.9 ms (tuiles CPU 122 / FPGA 42)
+banc FPGA (conv2) : 1 accelerateur seul 0.32 ms par tuile | 4 accelerateurs ensemble 1.27 ms pour 4 tuiles
+=== ARM sous QEMU : D 134.6 ms (tuiles CPU 142 / FPGA 22)
+Partout : B = C = D bit a bit ; A et D conformes a Python ; Verification : OK</pre>
+<p>Sur PC, la nouvelle tuile int8 passe de 0,84 à 0,29 ms. En logiciel, les 4 « accélérateurs » s'exécutent l'un après l'autre (rapport 4 exact au banc) : ce banc ne prend son sens que sur la carte.</p>
+<h3>7.9 Qualité sur la carte, image par image (version 4)</h3>
+<table class="num">
+<tr><th>Image</th><th>PSNR PyTorch (dB)</th><th>PSNR carte (dB)</th><th>Symboles différents / 3 072</th></tr>
+<tr><td>0 — GSFC_20171208_Archive_e000607_011</td><td>31,60</td><td>31,44</td><td>23</td></tr>
+<tr><td>1 — PIA21073_013</td><td>31,67</td><td>31,61</td><td>16</td></tr>
+<tr><td>2 — GSFC_20171208_Archive_e000256_009</td><td>22,29</td><td>22,27</td><td>34</td></tr>
+<tr><td>3 — GSFC_20171208_Archive_e001789_018</td><td>20,42</td><td>20,43</td><td>26</td></tr>
+<tr><td>4 — GSFC_20171208_Archive_e000498_001</td><td>19,78</td><td>19,77</td><td>34</td></tr>
+<tr><td>5 — PIA15413_006</td><td>25,07</td><td>25,02</td><td>30</td></tr>
+<tr><td><b>Moyenne</b></td><td><b>25,14</b></td><td><b>25,09</b></td><td><b>27,2</b></td></tr>
+</table>
+<p class="small">Banc de l'équipe (<code>lancer_banc.sh</code>) : 6 images du jeu de données, chargement du circuit en 69 ms, latents rapatriés et décodés au sol avec le modèle PyTorch d'origine (canaux retirés remis à la médiane). Ces chiffres sont restés identiques jusqu'à la version 6 : la quantification n'a plus changé.</p>
+
+<!--@@p8-->
+<h3>8.9 Contraintes vérifiées avant d'écrire l'accélérateur</h3>
+<ul>
+<li><b>Mémoire partagée</b> : la zone LoCod commence à l'adresse physique 0x10000000 (256 Mo), avec de la place au-delà ; 2 × 220 Ko de paramètres ne posent pas de problème.</li>
+<li><b>Repérage des accélérateurs par <code>locod.sh</code></b> : <code>grep -oP '(?&lt;=FPGA\().*?(?=,)'</code> sur le fichier. Seuls les noms de fonctions dans les appels <code>FPGA(...)</code> comptent ; leurs signatures ne sont pas analysées. Des signatures explicites ont tout de même été écrites pour les deux accélérateurs.</li>
+<li><b>Nombre d'accélérateurs</b> : lu dans <code>init_locod(2)</code>, et reporté dans le VHDL de haut niveau (<code>NB_ACCELERATORS</code>).</li>
+</ul>
+<h3>8.10 Déroulé de la génération</h3>
+<ol>
+<li>Trois variantes de l'accélérateur, simulées au cycle près (tableau 8.2) avant tout passage dans Vivado.</li>
+<li>Restructuration du programme CPU : tâches de 64 canaux pour conv2, tuiles CPU pour conv4 et conv6, quantification écrite en HWC, codeur int8 et <code>main</code> adaptés.</li>
+<li>Génération du circuit sur une copie synchronisée du dossier (13 h 08), ce qui a permis de continuer à modifier la partie CPU pendant les ≈ 11 minutes de génération.</li>
+<li>Contrôle que la partie FPGA du source n'avait pas changé depuis le lancement, puis recompilation de <code>locod-cpu</code> seul.</li>
+</ol>
+<h3>8.11 Vérifications avant envoi (version 5)</h3>
+<pre>=== PC, sans LoCod (-O2)
+A 13.3 | B 29.7 | C 55.9 | D 24.9 ms (tuiles CPU 128 / FPGA 36)
+chargement des poids de conv2 dans le FPGA (une fois) : 2.9 ms
+banc FPGA (conv2, tache de 64 canaux) : 1 accelerateur seul 1.42 ms | 2 accelerateurs ensemble 2.75 ms pour 2 taches
+=== Simulation LoCod
+A 10.2 | B 29.9 | C 54.4 | D 23.4 ms (tuiles CPU 132 / FPGA 32)
+=== ARM Cortex-A9 sous QEMU
+A 568.6 | B 148.9 | C 653.7 | D 149.2 ms ; chargement des poids 44.5 ms
+Partout : B = C = D bit a bit ; A et D conformes a Python ; Verification : OK</pre>
+<p>Le choix du GDN illustre pourquoi il est fait à l'exécution : sur PC (1,15 contre 0,57 ms) et sous QEMU (35,7 contre 23,4 ms), la version exacte était retenue ; sur la carte, la version rapide l'a été (16,0 contre 31,0 ms).</p>
+<h3>8.12 Pistes recensées à ce stade</h3>
+<p>Question de l'équipe pendant la mesure de la v2 : « quelles sont les prochaines pistes ? on augmente la fréquence, autre chose ? »</p>
+<table>
+<tr><th>Piste</th><th>Gain estimé</th><th>Effort</th><th>Suite donnée</th></tr>
+<tr><td>Traiter plusieurs tuiles à la chaîne (FPGA occupé hors de conv2)</td><td>débit ×1,3 à 1,6</td><td>moyen, sans circuit</td><td>phase 11</td></tr>
+<tr><td>Codage entropique à bord</td><td>chaîne complète, &lt; 1 ms par tuile</td><td>moyen</td><td>disponible dans le banc de l'équipe (rANS)</td></tr>
+<tr><td>Fréquence 150 MHz puis 200</td><td>20 à 30 % du débit FPGA</td><td>circuit, risque de timing</td><td>phase 10, non tenu</td></tr>
+<tr><td>Lectures DDR 64 bits au lieu de 32</td><td>lectures ≈ ×2</td><td>élevé (enveloppe LoCod)</td><td>non engagé</td></tr>
+<tr><td>GDN</td><td>3 à 8 ms</td><td>faible à moyen</td><td>phase 9</td></tr>
+<tr><td>Fils permanents entre couches</td><td>1 à 3 ms</td><td>faible</td><td>non engagé</td></tr>
+<tr><td>Affiner la tuile int8</td><td>5 à 15 ms, incertain</td><td>moyen</td><td>non engagé</td></tr>
+<tr><td>Ré-entraînement sur le jeu lunaire, entraînement tenant compte de l'int8, GDN remplacé par ReLU</td><td>qualité</td><td>élevé</td><td>étudié (phase 12)</td></tr>
+</table>
+<p>Ordre recommandé : mesurer la v2, puis traitement à la chaîne et codage entropique (aucun nouveau circuit), la fréquence en dernier, une fois établi que le calcul du FPGA limite.</p>
+<h3>8.13 Noms des fichiers</h3>
+<p>Question de l'équipe : les noms ont-ils une importance ? Non : <code>fpgautil -b</code> charge le fichier donné et le programme peut porter n'importe quel nom exécutable (éviter les espaces). Contraintes réelles : utiliser le bon couple circuit / programme (v1 : 4 accélérateurs, v2 : 2), garder l'extension des images d'entrée (<code>.png</code>, <code>.ppm</code>, <code>.bin</code>), et le nom de sortie est libre (<code>latents.bin</code> par défaut).</p>
+
+<!--@@p9-->
+<h3>9.4 Démarche d'analyse</h3>
+<ol>
+<li>Calcul de plausibilité : 16 ms pour la couche 1 représentent ≈ 5 000 cycles par canal et par bloc de 32 pixels, soit 10 fois le coût du calcul. Conclusion : défaut dans le code généré, à voir dans l'assembleur avant toute correction.</li>
+<li>Compilation en assembleur (<code>-S</code>) avec les options exactes de la carte, extraction des fonctions et statistiques :</li>
+</ol>
+<table class="num">
+<tr><th>Fonction</th><th>Lignes</th><th><code>vmla.f32</code></th><th>Accès pile NEON</th><th><code>vsqrt</code> / <code>vdiv</code></th><th>Appels</th></tr>
+<tr><td><code>gdnq_tache</code> (GDN rapide, avant)</td><td>1 680</td><td>10</td><td>17</td><td>1 / 1</td><td>4</td></tr>
+<tr><td><code>gdn_tache</code> (GDN exact)</td><td>851</td><td>9</td><td>0</td><td>1 / 1</td><td>2</td></tr>
+</table>
+<ol start="3">
+<li>Premier passage sur la boucle trouvée : c'était le chemin scalaire des blocs incomplets (<code>vldr s15</code>, <code>vmla.f32 s15</code>, <code>vstmia</code>), normal. Second passage sur la boucle NEON principale (extrait 9.1) : accumulateurs réécrits en mémoire et registre de chargement unique.</li>
+<li>Correction, régénération, tests bit à bit, puis nouvelle lecture de l'assembleur pour confirmer l'absence d'écriture en mémoire dans la boucle.</li>
+</ol>
+<h3>9.5 Vérifications avant envoi (version 6)</h3>
+<pre>=== PC : B 28.7 | D 23.3 ms ; GDN couche 1 : rapide 1.40 ms | exacte 0.60 ms -> exacte retenue
+=== Simulation LoCod : B 26.1 | D 19.5 ms ; rapide 1.11 | exacte 0.49 -> exacte retenue
+=== ARM sous QEMU : B 159.5 | D 135.7 ms ; rapide 26.99 | exacte 17.03 -> exacte retenue
+Partout : B = C = D bit a bit ; A et D conformes a Python ; Verification : OK</pre>
+<p>Nouvelle ligne de diagnostic « GDN rapide (B, fil 0, 3 couches) » : temps de copie + carrés, sommes creuses + 1/√ + quantification, rangement HWC. Elle sert à localiser les ≈ 15 ms restantes sur la carte.</p>
+<h3>9.6 Analyse de la mesure</h3>
+<ul>
+<li>Gain du GDN corrigé : ≈ 8 ms par image (conv0 + GDN : 28 → 20 ms).</li>
+<li>En D, le FPGA fait 40 tâches sur 128 de conv2 (31 %), proche de sa part théorique : 2 tâches en 4,33 ms pour le FPGA contre 2 tâches en 2,66 ms pour les 2 cœurs, soit un débit FPGA ≈ 0,6 fois celui du CPU. La répartition est bonne : le débit propre du FPGA limite.</li>
+<li>Le FPGA ne travaille que pendant conv2 (≈ 26 ms sur 65) ; il attend pendant conv0, le GDN, conv4 et conv6 (≈ 37 ms). Deux leviers en découlent : le mode flux (estimé à ≈ 49 ms par image) et la fréquence (phase 10).</li>
+</ul>
+
+<!--@@p10-->
+<h3>10.1 Déroulé</h3>
+<ol>
+<li>Recherche de l'emplacement de l'horloge : script Tcl du design Vivado du portage PYNQ-Z2 (<code>LoCod/submodules/locod-fpga/xilinx/pynqz2/scripts/create_bd_soc_wrapper_pynqz2.tcl</code>), paramètre <code>CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ</code>.</li>
+<li>Sauvegarde du script d'origine, remplacement de <code>{100}</code> par <code>{150}</code>, génération avec <code>BAMBU_OPTIM="-O3 --clock-period=4.5"</code> dans <code>build/aidge_locod_v2_150/</code> (lancée à 13 h 51, en parallèle de l'écriture du mode flux).</li>
+<li>Fréquence prévue : 142,9 MHz (1 000 MHz / 7, diviseur entier de la PLL du Zynq) ; le Zynq a fourni 150,015 MHz.</li>
+<li>Échec du timing, aucun <code>fpga.bin</code> produit, réglage remis à 100 MHz.</li>
+</ol>
+<h3>10.2 Options pesées</h3>
+<table>
+<tr><th>Option</th><th>Effet attendu</th><th>Décision</th></tr>
+<tr><td>Demander à Bambu une période plus courte</td><td>découpe le calcul, ne raccourcit presque pas le routage (81 % du chemin)</td><td>inefficace</td></tr>
+<tr><td>Libérer de la BRAM (moins de poids résidents)</td><td>chemins plus courts, mais retour des lectures de poids</td><td>perte supérieure au gain</td></tr>
+<tr><td>Placement manuel dans Vivado</td><td>possible, travail lourd, hors de la chaîne LoCod</td><td>non retenu</td></tr>
+<tr><td>111 MHz (1 000 / 9)</td><td>probablement tenu ; ≈ 10 % sur le calcul du FPGA, 1 à 2 ms par image</td><td>non retenu</td></tr>
+</table>
+
+<!--@@p11-->
+<h3>11.6 Contrainte LoCod vérifiée</h3>
+<p>Le mode flux ajoutait un second appel à <code>deinit_locod()</code>, qui contient le texte <code>init_locod(</code> recherché par <code>locod.sh</code> (<code>grep -oP '(?&lt;=init_locod\().*?(?=\))'</code>). Sur <code>deinit_locod()</code>, l'expression trouve une correspondance vide, que <code>grep -o</code> n'affiche pas : la valeur lue reste 2. Les appels <code>FPGA(</code> restent au nombre de deux, regroupés dans <code>charger_poids_fpga()</code> ; le générateur le vérifie.</p>
+<h3>11.7 Vérifications avant envoi (version 7)</h3>
+<pre>=== PC, sans LoCod (-O2)
+B 23.5 | C 42.0 | D 18.5 ms
+E. int8, flux, FPGA en continu : 16.3 ms par image (16 images a la chaine, tuiles conv2 CPU 1168 / FPGA 880)
+E : resultats identiques a D pour les 16 images : OUI
+=== Simulation LoCod
+B 29.4 | C 56.5 | D 25.1 ms
+E : 21.3 ms par image (tuiles conv2 CPU 1152 / FPGA 896) ; identiques a D : OUI
+=== ARM Cortex-A9 sous QEMU
+B 166.9 | C 619.5 | D 140.4 ms
+E : 138.7 ms par image (tuiles conv2 CPU 1548 / FPGA 500) ; identiques a D : OUI
+=== --flux sur 5 images du jeu de test (PC) : 21.4 ms par image, latents_flux.bin de 16 960 octets (5 x 3 392)</pre>
+<h3>11.8 Vérifications de la version 8</h3>
+<table class="num">
+<tr><th>Réglage (simulation LoCod, mode E, 16 images)</th><th>ms par image</th><th>Tâches conv2 CPU / FPGA</th></tr>
+<tr><td>dynamique (2 passages)</td><td>21,1 ; 22,9</td><td>1 124 / 924 ; 1 300 / 748</td></tr>
+<tr><td><code>PART_CPU=0.25</code></td><td>22,4 ; 22,8</td><td>1 264 / 784 ; 1 424 / 624</td></tr>
+<tr><td><code>PART_CPU=0.33</code></td><td>22,3 ; 22,9</td><td>1 304 / 744 ; 1 436 / 612</td></tr>
+</table>
+<p>Tous les passages donnent des résultats identiques au mode D. En simulation, le PC (24 cœurs) n'a pas la contrainte des 2 cœurs de la carte : ces temps vérifient le fonctionnement, pas le gain. Le fichier <code>--flux</code> sur 6 images avec <code>PART_CPU=0.33</code> : 23,0 ms par image.</p>
+<h3>11.9 Mise en œuvre de PART_CPU sur la carte</h3>
+<p>La variable doit être présente dans l'environnement du programme sur la carte. Comme le banc de l'équipe lance le programme par <code>ssh</code>, elle doit figurer dans la commande envoyée, par exemple dans <code>board_run_flux.sh</code> : <code>PART_CPU=$PART_CPU ./locod9 --flux ...</code>. Campagne proposée : sans la variable, puis 0,25 et 0,33, 20 images chacune. La ligne E affiche le réglage effectif (« PART_CPU dynamique » ou la valeur).</p>
+
+<!--@@p12-->
+<h2 class="chap" id="p12b">Phase 12 — Étude des limites : passer sous 10 ms</h2>
+<div class="phase"><div class="n">Phase 12</div><div class="tt">Chiffrer le plancher du modèle et la voie pour le franchir (étude, rien n'a été lancé)</div></div>
+<h3>12.1 Question posée</h3>
+<p>« Tu ne vois pas un moyen de passer sous 10 ms ? »</p>
+<h3>12.2 Plancher du modèle actuel</h3>
+<p>Une image demande ≈ 150 M MAC après toutes les optimisations (134 M pour conv2/4/6 en int8, ≈ 16 M pour conv0 et le GDN). Tenir 10 ms demanderait 15 G MAC/s.</p>
+<table>
+<tr><th>Ressource</th><th>Débit obtenu</th><th>Maximum théorique</th></tr>
+<tr><td>2 cœurs Cortex-A9, NEON int8</td><td>≈ 2,4 G MAC/s</td><td>≈ 5 à 10 G MAC/s, inatteignable en pratique</td></tr>
+<tr><td>FPGA v2 (2 accélérateurs)</td><td>≈ 1,5 G MAC/s</td><td>limité par les lectures DDR mot par mot de LoCod</td></tr>
+<tr><td><b>Total</b></td><td><b>≈ 4 G MAC/s, soit ≈ 37 ms au minimum</b></td><td></td></tr>
+</table>
+<p>Même avec un code CPU parfait et un FPGA deux fois plus rapide, le temps resterait au-dessus de 25 ms ; le plancher réaliste est de 40 à 50 ms par image en flux.</p>
+<h3>12.3 Voie 1 : un modèle plus étroit</h3>
+<p>Le nombre de MAC des convolutions internes varie comme le carré du nombre de canaux. Avec N = 64 au lieu de 128 :</p>
+<table class="num">
+<tr><th>Indicateur</th><th>128 canaux</th><th>64 canaux</th></tr>
+<tr><td>MAC par image</td><td>≈ 150 M</td><td>≈ 40 M</td></tr>
+<tr><td>Poids de conv2/4/6 en int8</td><td>≈ 1 Mo (seul conv2 tient en BRAM)</td><td>≈ 260 Ko (tout tient en BRAM)</td></tr>
+<tr><td>Temps estimé CPU + FPGA</td><td>≈ 50 ms</td><td>≈ 10 à 15 ms</td></tr>
+</table>
+<p>Avec tous les poids résidents, le FPGA pourrait calculer conv2, conv4 et conv6 sans jamais relire de poids. Prix : un ré-entraînement et une perte de qualité à mesurer (généralement modérée à ≈ 0,3 bpp, à chiffrer). La chaîne Aidge → Acetone → LoCod est automatisée et se rejoue. L'élagage structuré (retirer les canaux les moins utiles puis ré-entraîner) est une variante plus progressive, au gain moindre.</p>
+<h3>12.4 Voie 2 : un accélérateur matériel dédié</h3>
+<p>214 des 220 blocs DSP restent inutilisés (6 employés). Un réseau systolique de multiplieurs avec transferts mémoire en rafales atteindrait 10 à 30 G MAC/s, mais suppose de sortir des interfaces mémoire de LoCod et de Bambu (un mot par accès) et d'écrire l'accélérateur en HLS Vivado ou en VHDL : contraire aux outils imposés, plusieurs semaines de travail. Non recommandée.</p>
+<h3>12.5 Procédure de ré-entraînement (décrite, non exécutée)</h3>
+<p><b>Principe.</b> Nouveau modèle à prior factorisé, de la même famille que bmshj2018, avec N = 64 canaux dans <code>g_a</code> et <code>g_s</code> ; M (canaux latents) peut passer de 192 à 96 ou 128, puisque seuls 53 servaient. Fonction de coût débit-distorsion :</p>
+<div class="f">L = R + λ · 255² · MSE</div>
+<p>R : débit estimé en bits par pixel d'après les probabilités du modèle d'entropie ; MSE : erreur de reconstruction ; λ = 0,0067 (qualité 3 de CompressAI, celle du modèle actuel), ajusté si le débit obtenu s'écarte de ≈ 0,31 bpp.</p>
+<table>
+<tr><th>Démarrage</th><th>Principe</th><th>Intérêt</th></tr>
+<tr><td>A. De zéro</td><td>poids aléatoires</td><td>simple, le plus long</td></tr>
+<tr><td><b>B. Élagage puis affinage (recommandé)</b></td><td>garder dans chaque couche du modèle 128 canaux les 64 canaux de plus grande norme, puis ré-entraîner</td><td>bon point de départ, convergence rapide</td></tr>
+<tr><td>C. Distillation (complément)</td><td>le modèle 128 canaux sert de professeur : l'élève apprend aussi ses latents et ses reconstructions</td><td>en général la meilleure qualité finale</td></tr>
+</table>
+<ul>
+<li><b>Données</b> : <code>DataSet/train</code> (9 633 images 64×64), augmentées par retournements et rotations de 90° (pas d'orientation privilégiée) ; évaluation sur <code>DataSet/test</code> (1 248 images) en bpp et PSNR, comme dans <code>gen_ga_locod.py</code>.</li>
+<li><b>Optimisation</b> : Adam, taux 10<sup>−4</sup> abaissé à 10<sup>−5</sup> en fin d'entraînement ; second optimiseur pour les paramètres auxiliaires du modèle d'entropie (quantiles), usage standard de CompressAI ; lots de 32 à 64 images ; quelques centaines de passages, plusieurs heures sur le processeur du PC ; essai court d'≈ 20 passages pour juger de la tendance.</li>
+<li><b>Affinage tenant compte de l'int8</b> (conseillé en fin d'entraînement) : quantification simulée des activations et des poids par canal, gradient par estimateur « straight-through » ; réduit l'écart entre flottant et int8 (≈ 0,7 % de symboles différents aujourd'hui). Le dossier <code>board_data_qat</code> de l'équipe indique que cette voie a déjà été explorée.</li>
+</ul>
+<pre>eleve = FactorizedPrior(N=64, M=128)
+prof  = bmshj2018_factorized(quality=3, pretrained=True).eval()
+# methode B : recopier dans l'eleve les 64 canaux les plus importants de chaque couche du prof
+opt     = Adam(parametres hors quantiles, lr=1e-4)
+opt_aux = Adam(quantiles, lr=1e-3)
+pour chaque epoque, pour chaque lot x :
+    out  = eleve(x)
+    bpp  = somme(-log2(vraisemblances)) / nombre de pixels
+    perte = bpp + 0.0067 * 255**2 * mse(out.x_hat, x)      (+ terme de distillation, option C)
+    pas d'optimisation ; puis perte auxiliaire et pas de opt_aux
+    en fin d'epoque : bpp / PSNR sur DataSet/test, garder le meilleur modele</pre>
+<h3>12.6 Répercussions sur la chaîne</h3>
+<table>
+<tr><th>Étape</th><th>Adaptation</th></tr>
+<tr><td>Export ONNX</td><td><code>export_balle.py</code> avec le nouveau modèle</td></tr>
+<tr><td>Aidge et Acetone</td><td><code>optim_export_acetone.py</code> inchangé ; études des canaux morts et des γ refaites automatiquement</td></tr>
+<tr><td>LoCod, programme</td><td><code>gen_ga_locod.py</code> et <code>ga_locod_core.c</code> supposent 128 canaux (constante <code>CIN</code>, tailles de tampons) : à rendre paramétrables</td></tr>
+<tr><td>LoCod, circuit</td><td>nouvel accélérateur : poids de conv2, conv4 et conv6 résidents ensemble (≈ 260 Ko), les trois convolutions sur le FPGA</td></tr>
+<tr><td>Mesure</td><td>PSNR du petit modèle comparé à débit égal à celui du modèle actuel (30,45 dB à 0,310 bpp) : c'est le prix de la vitesse</td></tr>
+</table>

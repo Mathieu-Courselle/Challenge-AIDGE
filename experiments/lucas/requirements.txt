@@ -1,0 +1,26 @@
+# Environnement Python du projet (testé sous WSL2 / Ubuntu 22.04, Python 3.10 à 3.12)
+# Installation : python3 -m venv venv && . venv/bin/activate && pip install -r requirements.txt
+
+# Modèles de Ballé et entraînement
+torch==2.14.1          # version CPU : --index-url https://download.pytorch.org/whl/cpu
+torchvision==0.29.1
+compressai==1.2.8
+pytorch-msssim==1.0.0
+
+# Calcul et images
+numpy
+pillow
+matplotlib
+scipy
+
+# ONNX
+onnx==1.23.2
+onnxruntime
+
+# Aidge (https://gitlab.eclipse.org/eclipse/aidge/aidge)
+aidge_core==0.10.1
+aidge_backend_cpu==0.10.1
+aidge_onnx==0.10.1
+aidge_benchmark==0.10.1
+# aidge_export_acetone 0.4.0a0 : à installer depuis les sources
+# https://gitlab.eclipse.org/eclipse/aidge/aidge_export_acetone

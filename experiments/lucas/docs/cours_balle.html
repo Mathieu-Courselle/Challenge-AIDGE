@@ -1,0 +1,306 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Cours Ballé</title><link rel="stylesheet" href="_style.css"></head><body>
+<h1>De la compression d'image au modèle de Ballé</h1>
+<div class="sub">Un cours progressif, sans prérequis en IA : des bits jusqu'à la compression d'image apprise de bout en bout (Ballé, Laparra et Simoncelli, ICLR 2017), puis ses suites.</div>
+<div class="box int"><b>Comment lire ce cours.</b> Chaque chapitre s'appuie sur le précédent. Les encadrés verts donnent l'intuition, les rouges les points clés, les orange les pièges. Les formules sont là pour être <i>lues</i> : la phrase qui suit dit toujours ce qu'elles signifient.</div>
+<h3>Plan</h3>
+<ol>
+<li>Le problème : qu'est-ce que compresser une image ?</li>
+<li>Théorie de l'information : entropie et codage entropique</li>
+<li>Compression avec perte : quantification et débit-distorsion</li>
+<li>Le codage par transformée : DCT, JPEG, ondelettes, HEVC</li>
+<li>Les réseaux de neurones, à partir de zéro</li>
+<li>Les réseaux convolutifs (CNN)</li>
+<li>Auto-encodeurs et VAE</li>
+<li>La normalisation divisive (GDN)</li>
+<li><b>Le modèle de Ballé 2017, en détail</b></li>
+<li>Après 2017 : hyperprior, contexte, état de l'art</li>
+<li>Chronologie complète</li>
+<li>Lien avec le projet (Aidge, LoCod, CPU/FPGA)</li>
+<li>Glossaire</li>
+</ol>
+
+<h2>1. Qu'est-ce que compresser une image ?</h2>
+<h3>1.1 Une image, c'est un tableau de nombres</h3>
+<p>Une image en niveaux de gris de 512×512 pixels contient 262 144 nombres. Chaque nombre va de 0 (noir) à 255 (blanc) et est stocké sur <b>8 bits</b>. Une image couleur a 3 tableaux (R, V, B), soit 24 bits par pixel. Une photo de 12 mégapixels pèse donc environ 36 Mo « brute ».</p>
+<h3>1.2 Le but</h3>
+<p>Représenter ce tableau avec <b>moins de bits</b>, puis le reconstruire. On mesure le débit en <b>bpp (bits par pixel)</b> : l'image brute en niveaux de gris est à 8 bpp, un bon JPEG à environ 0,5 à 1 bpp.</p>
+<ul><li><b>Sans perte</b> (PNG, ZIP, JPEG-LS) : on retrouve exactement l'image. Les gains vont d'environ ×2 à ×3.</li>
+<li><b>Avec perte</b> (JPEG, JPEG 2000, HEVC, Ballé…) : l'image reconstruite est <i>proche</i> de l'originale. Les gains vont de ×10 à ×100.</li></ul>
+<div class="box int"><b>Pourquoi est-ce possible ?</b> Parce que les images naturelles ne sont pas du bruit. Deux pixels voisins se ressemblent presque toujours : c'est la <b>redondance</b>. Et l'œil ne voit pas tous les détails : c'est l'<b>irrelevance</b>. La compression sans perte exploite la redondance ; la compression avec perte exploite aussi l'irrelevance.</div>
+<h3>1.3 Le schéma général</h3>
+<p>Un <b>codec</b> (codeur-décodeur) a deux moitiés : l'<b>encodeur</b> transforme l'image en une suite de bits (le <i>bitstream</i>), et le <b>décodeur</b> fait le chemin inverse. Tout le cours consiste à comprendre comment bien construire ces deux moitiés.</p>
+
+<h2>2. Théorie de l'information (Shannon, 1948)</h2>
+<h3>2.1 Probabilités, en deux phrases</h3>
+<p>Une <b>variable aléatoire</b> est une quantité dont on ne connaît pas la valeur à l'avance, mais dont on connaît les chances (par exemple, « la valeur du prochain pixel »). Sa <b>distribution</b> p(x) donne la chance de chaque valeur, et la somme de toutes les chances vaut 1.</p>
+<h3>2.2 L'information d'un événement</h3>
+<div class="f">I(x) = −log₂ p(x)  (en bits)</div>
+<p>Un événement certain (p = 1) apporte 0 bit. Un événement d'une chance sur deux apporte 1 bit. Un événement rare (p = 1/1024) apporte 10 bits. <b>Plus un événement est surprenant, plus il coûte de bits.</b></p>
+<h3>2.3 L'entropie : le débit minimal</h3>
+<div class="f">H = − Σₓ p(x) · log₂ p(x)</div>
+<p>C'est le <b>théorème du codage de source</b> de Shannon : on ne peut pas, en moyenne, coder une source avec moins de H bits par symbole sans perte, et on peut s'en approcher autant qu'on veut.</p>
+<div class="box"><b>Exemple.</b> Une source émet A (p = 0,5), B (0,25), C (0,125) et D (0,125). Son entropie vaut H = 0,5·1 + 0,25·2 + 2·0,125·3 = <b>1,75 bit</b>, au lieu de 2 bits si l'on code naïvement 4 symboles. Le code A=0, B=10, C=110, D=111 atteint exactement 1,75 bit.</div>
+<div class="box key"><b>L'idée fondamentale du cours.</b> Le nombre de bits dépend du <b>modèle de probabilité</b> utilisé. Coder avec un modèle q alors que la vraie distribution est p coûte l'<b>entropie croisée</b> −Σ p log₂ q, qui est toujours ≥ H. <b>Compresser, c'est bien prédire.</b> Le modèle de Ballé apprend <i>à la fois</i> les données à transmettre et le modèle de probabilité pour les coder.</div>
+<h3>2.4 Le codage entropique</h3>
+<ul>
+<li><b>Huffman (1952)</b> : un arbre binaire où les symboles fréquents ont des codes courts. Chaque symbole coûte au moins 1 bit.</li>
+<li><b>Le codage arithmétique (1976-1987)</b> : il code tout le message comme un seul nombre dans [0,1), en rétrécissant un intervalle selon la probabilité de chaque symbole. Il atteint presque l'entropie, avec des fractions de bit. On le trouve dans JPEG 2000, dans CABAC (H.264) et chez Ballé.</li>
+<li><b>rANS (Duda, 2013)</b> : aussi efficace, mais plus rapide. C'est lui qu'utilisent TensorFlow Compression et CompressAI.</li>
+</ul>
+<div class="box int">Un codeur arithmétique est une machine : tu lui donnes un symbole <i>et</i> sa probabilité, et il produit des bits. Le décodeur doit disposer <b>exactement de la même probabilité</b>. C'est crucial pour l'embarqué (chapitre 12).</div>
+
+<h2>3. Compression avec perte : quantification et débit-distorsion</h2>
+<h3>3.1 La quantification</h3>
+<div class="f">q = round(x / Δ)  →  x̂ = q · Δ</div>
+<p>Le codage entropique ne marche que sur des symboles <b>discrets</b>. On arrondit donc avec un pas Δ. C'est la <b>seule étape qui perd de l'information</b> : un grand Δ donne peu de bits mais une grosse erreur, un petit Δ l'inverse.</p>
+<h3>3.2 La distorsion</h3>
+<ul><li><b>MSE</b> : la moyenne de (x − x̂)².</li>
+<li><b>PSNR</b> = 10·log₁₀(255²/MSE), en dB : 30 dB est correct, 40 dB est excellent.</li>
+<li><b>MS-SSIM</b> : la similarité structurelle multi-échelle, plus proche de la perception humaine.</li></ul>
+<h3>3.3 Le compromis débit-distorsion (Shannon, 1959)</h3>
+<p>On trace une <b>courbe R-D</b> : les bpp en abscisse, le PSNR en ordonnée. Un meilleur codec a une courbe <i>plus haute</i>.</p>
+<h3>3.4 Le multiplicateur de Lagrange λ</h3>
+<div class="f">L = R + λ · D</div>
+<p>Plutôt que « minimiser D sous la contrainte R ≤ R₀ », on minimise cette somme. Un grand λ donne une haute qualité et beaucoup de bits ; un petit λ l'inverse. Chaque λ donne un point de la courbe. <b>C'est exactement la fonction de perte de Ballé.</b></p>
+<h2>4. Le codage par transformée</h2>
+<h3>4.1 Le problème des pixels corrélés</h3>
+<p>Coder chaque pixel indépendamment fait payer plusieurs fois la même information. L'idée du <b>codage par transformée</b> (années 1960-70) se fait en trois temps :</p>
+<ol>
+<li>une <b>transformée</b> décorrèle les données et concentre l'énergie dans peu de coefficients ;</li>
+<li>on <b>quantifie</b> chaque coefficient ;</li>
+<li>on applique un <b>codage entropique</b>.</li>
+</ol>
+<svg width="640" height="110" viewBox="0 0 640 110" font-family="Segoe UI,Arial" font-size="12">
+<defs><marker id="a" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#333"/></marker></defs>
+<rect x="5" y="35" width="60" height="36" rx="4" fill="#fff" stroke="#333"/><text x="35" y="58" text-anchor="middle">image x</text>
+<rect x="95" y="35" width="100" height="36" rx="4" fill="#dbe9f6" stroke="#2a5d8f"/><text x="145" y="52" text-anchor="middle">Transformée</text><text x="145" y="66" text-anchor="middle">(DCT, ondelettes)</text>
+<rect x="225" y="35" width="100" height="36" rx="4" fill="#fbe3e6" stroke="#b03a48"/><text x="275" y="58" text-anchor="middle">Quantification</text>
+<rect x="355" y="35" width="120" height="36" rx="4" fill="#e3f4ea" stroke="#2e9a5b"/><text x="415" y="52" text-anchor="middle">Codage entropique</text><text x="415" y="66" text-anchor="middle">(Huffman, arithm.)</text>
+<rect x="505" y="35" width="120" height="36" rx="4" fill="#fff" stroke="#333"/><text x="565" y="58" text-anchor="middle">bits 0110100…</text>
+<line x1="65" y1="53" x2="93" y2="53" stroke="#333" marker-end="url(#a)"/><line x1="195" y1="53" x2="223" y2="53" stroke="#333" marker-end="url(#a)"/>
+<line x1="325" y1="53" x2="353" y2="53" stroke="#333" marker-end="url(#a)"/><line x1="475" y1="53" x2="503" y2="53" stroke="#333" marker-end="url(#a)"/>
+<text x="275" y="95" text-anchor="middle" fill="#b03a48">seule étape avec perte</text>
+<text x="320" y="18" text-anchor="middle" font-weight="bold">Codage par transformée (JPEG… et Ballé)</text>
+</svg>
+<h3>4.2 KLT et DCT</h3>
+<p>La <b>KLT</b> (ou ACP) est la transformée linéaire optimale pour des données gaussiennes, mais elle dépend des données et coûte cher. La <b>DCT</b> (Ahmed, Natarajan et Rao, <b>1974</b>) l'approche très bien pour les images naturelles, tout en étant fixe et rapide. Elle décompose un bloc 8×8 en « fréquences ».</p>
+<h3>4.3 JPEG (1992)</h3>
+<p>Le pipeline : passage de RGB à YCbCr, blocs 8×8, DCT, quantification par une table (plus forte sur les hautes fréquences, peu visibles), parcours en zigzag, puis RLE et Huffman. Son défaut à bas débit : des <b>blocs</b> visibles.</p>
+<h3>4.4 Ondelettes et JPEG 2000 (2000)</h3>
+<p>Une analyse multi-échelle, sans blocs, avec un codage arithmétique par contexte (EBCOT). Son défaut à bas débit : du flou et du « ringing ».</p>
+<h3>4.5 H.264 (2003), HEVC (2013), BPG (2014), VVC (2020)</h3>
+<p>Ces codecs ajoutent la <b>prédiction intra</b> (on prédit un bloc à partir des pixels déjà décodés, et on ne code que le résidu), des transformées de tailles variables, CABAC, et l'optimisation R-D des choix. <b>BPG</b>, construit sur HEVC intra, est la référence à battre en 2017-2018.</p>
+<div class="box key"><b>La limite qui motive Ballé.</b> Ces codecs sont <b>conçus à la main</b> et chaque bloc est optimisé <b>séparément</b>. Les transformées sont <b>linéaires</b>, alors que les images ont des dépendances non linéaires. <b>La question de Ballé : et si on apprenait des transformées non linéaires, optimisées ensemble avec la quantification et le modèle d'entropie, pour minimiser R + λD ?</b> Pour cela, il faut des réseaux de neurones.</div>
+<h2 class="pb">5. Les réseaux de neurones, à partir de zéro</h2>
+<h3>5.1 Le neurone (McCulloch et Pitts 1943 ; Perceptron, Rosenblatt 1958)</h3>
+<div class="f">y = f( w₁x₁ + w₂x₂ + … + wₙxₙ + b )</div>
+<p>Les <b>poids</b> w et le <b>biais</b> b sont les <b>paramètres</b> appris. f est une <b>activation non linéaire</b>.</p>
+<h3>5.2 Les couches et le réseau</h3>
+<p>Une couche calcule <b>y = f(W·x + b)</b>, et un réseau profond empile des couches. <b>Sans f</b>, tout le réseau se réduirait à une seule matrice, donc à une transformée linéaire comme la DCT. <b>Avec f</b>, il peut approcher n'importe quelle fonction (approximation universelle, Cybenko 1989). Les activations courantes : la sigmoïde, la <b>ReLU</b> = max(0, x), et chez Ballé la <b>GDN</b>.</p>
+<h3>5.3 Apprendre, c'est minimiser une perte</h3>
+<p>Une <b>fonction de perte</b> L(θ) mesure à quel point le réseau de paramètres θ se trompe sur des exemples. Apprendre, c'est trouver les θ qui rendent L petite.</p>
+<h3>5.4 La descente de gradient</h3>
+<div class="f">θ ← θ − η · ∂L/∂θ   (η : taux d'apprentissage)</div>
+<div class="box int"><b>Image mentale.</b> Dans le brouillard sur une montagne, tu sens la pente sous tes pieds et tu fais un pas vers le bas. Tu répètes des milliers de fois. La <b>SGD</b> estime la pente sur un petit paquet d'exemples (un mini-batch). <b>Adam</b> (2014) adapte la taille des pas ; c'est l'optimiseur utilisé par Ballé.</div>
+<h3>5.5 La rétropropagation (Rumelhart, Hinton et Williams, 1986)</h3>
+<p>C'est la règle de dérivation en chaîne, appliquée de la sortie vers l'entrée, pour obtenir tous les gradients d'un coup. TensorFlow et PyTorch le font automatiquement.</p>
+<div class="box warn"><b>La condition indispensable :</b> toutes les opérations doivent être <b>dérivables</b>. Or <b>l'arrondi a une dérivée nulle presque partout</b> (c'est un escalier). C'est LE problème technique que Ballé doit résoudre (§9.4).</div>
+<h3>5.6 Entraînement et test</h3>
+<p>Ballé entraîne sur environ 6 500 images ImageNet découpées en morceaux de 256×256, puis teste sur des images jamais vues : le jeu <b>Kodak</b>, 24 images. On vérifie ainsi que le modèle <b>généralise</b>.</p>
+<h2>6. Les réseaux convolutifs (CNN)</h2>
+<h3>6.1 Pourquoi pas une couche « pleine » ?</h3>
+<p>Sur une image de 256×256, une couche pleine aurait environ 4 milliards de poids. De plus, elle ignorerait qu'un motif peut être n'importe où dans l'image.</p>
+<h3>6.2 La convolution (Fukushima 1980 ; LeCun, 1989-1998)</h3>
+<p>Un petit <b>filtre</b> (par exemple 5×5) glisse sur toute l'image avec les <b>mêmes poids</b> partout. Il produit une <b>carte de caractéristiques</b>, qu'on appelle un <b>canal</b>. Avec 128 filtres, on obtient 128 canaux. Chaque filtre apprend un motif : un bord orienté, une texture… On retrouve des filtres proches de la DCT ou des ondelettes, mais <b>appris</b>.</p>
+<h3>6.3 Stride et convolution transposée</h3>
+<p>Le <b>stride</b> s est le pas du filtre. Avec s = 2, la sortie est 2 fois plus petite en hauteur et en largeur : c'est un sous-échantillonnage. La <b>convolution transposée</b> fait l'inverse : elle agrandit, et sert au décodeur.</p>
+<div class="box"><b>Ordre de grandeur chez Ballé 2017.</b><br>256×256×3 → conv 9×9 stride 4 → 64×64×192 → conv 5×5 stride 2 → 32×32×192 → conv 5×5 stride 2 → <b>16×16×192</b>.<br>Une fois arrondies, ces valeurs sont presque toutes nulles, donc elles se compressent très bien.</div>
+<h3>6.4 Les grandes dates</h3>
+<p><b>2012, AlexNet</b> : un CNN sur GPU écrase la compétition ImageNet, et le deep learning démarre. <b>2014-2015</b> : VGG, ResNet. <b>2016-2017</b> : premiers codecs neuronaux (Toderici, Ballé, Theis).</p>
+<h2>7. Auto-encodeurs et VAE</h2>
+<h3>7.1 L'auto-encodeur (Hinton et Salakhutdinov, 2006)</h3>
+<div class="f">x → encodeur → y (latent compact) → décodeur → x̂ ≈ x</div>
+<p>La perte est simplement l'erreur de reconstruction. Comme y est plus petit que x, le réseau est forcé de garder l'essentiel.</p>
+<div class="box warn"><b>Ce n'est pas encore un codec :</b>
+<ol>
+<li>y est fait de réels en 32 bits ;</li>
+<li>rien ne compte les <b>bits</b> ;</li>
+<li>pour changer de débit, il faudrait changer l'architecture.</li>
+</ol>
+Ballé règle ces trois points : il <b>quantifie</b> y, il <b>mesure son entropie</b> avec un modèle appris, et il <b>ajoute ce débit à la perte</b>. Le goulot devient un goulot <i>en bits</i>.</div>
+<h3>7.2 Le VAE (Kingma et Welling, 2013)</h3>
+<p>C'est un auto-encodeur probabiliste. Sa perte (l'ELBO) a deux termes :</p>
+<ul>
+<li>la <b>reconstruction</b> ;</li>
+<li>la <b>ressemblance du latent à un « prior »</b>, mesurée par une divergence KL.</li>
+</ul>
+<p>Le VAE apporte aussi l'<b>astuce de reparamétrisation</b> : on écrit l'aléa comme du bruit <i>ajouté</i>, ce qui le rend dérivable.</p>
+<div class="box key"><b>Le lien découvert par Ballé.</b> Avec le bruit uniforme (§9.4), sa perte R + λD est <b>mathématiquement l'ELBO d'un VAE</b>. Le débit R joue le rôle du terme de prior, et λD celui de la reconstruction. <b>Compresser = modéliser les probabilités des images.</b> C'est ce cadre qui a permis l'hyperprior et les modèles de contexte.</div>
+<h2>8. La normalisation divisive généralisée (GDN)</h2>
+<h3>8.1 L'inspiration biologique</h3>
+<p>Dans le cortex visuel, la réponse d'un neurone est <b>divisée</b> par l'activité de ses voisins (Heeger 1992 ; Carandini et Heeger 2012). C'est un contrôle automatique de gain. Simoncelli, co-auteur de Ballé, est spécialiste de ces modèles.</p>
+<h3>8.2 La formule (Ballé, Laparra et Simoncelli, ICLR 2016)</h3>
+<div class="f">wᵢ = uᵢ / ( βᵢ + Σⱼ γᵢⱼ · uⱼ² )<sup>½</sup></div>
+<p>Chaque canal est divisé par l'énergie de tous les canaux à la même position, avec β et γ appris. Le décodeur utilise l'<b>IGDN</b>, qui multiplie au lieu de diviser : ûᵢ = ŵᵢ · (β̂ᵢ + Σⱼ γ̂ᵢⱼ ŵⱼ²)<sup>½</sup>.</p>
+<h3>8.3 Pourquoi c'est utile</h3>
+<ul>
+<li>Après une convolution, les canaux restent dépendants : grands ensemble dans les textures, petits ensemble dans les zones lisses. La GDN <b>casse ce lien</b>, et les canaux deviennent quasi indépendants. C'est ce qu'exige un prior « factorisé ».</li>
+<li>Elle est inversible (approximativement).</li>
+<li>Elle demande <b>moins de couches</b> que des ReLU pour la même performance, ce qui est intéressant pour l'embarqué.</li>
+</ul>
+<h2 class="pb">9. Le modèle de Ballé 2017 : « End-to-end Optimized Image Compression »</h2>
+<p class="small">J. Ballé, V. Laparra, E. P. Simoncelli, ICLR 2017 (fichier docs/balle17a-final.pdf).</p>
+<h3>9.1 L'idée en une phrase</h3>
+<div class="box key">On garde le schéma <b>transformée → quantification → codage entropique</b>. Mais la transformée devient un <b>CNN non linéaire avec GDN</b>, on <b>apprend</b> aussi le modèle de probabilité du codeur, et on <b>optimise tout ensemble</b> (« de bout en bout ») pour minimiser <b>R + λD</b>.</div>
+<h3>9.2 Vue d'ensemble</h3>
+<svg width="680" height="225" viewBox="0 0 680 225" font-family="Segoe UI,Arial" font-size="12">
+<defs><marker id="b" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#333"/></marker></defs>
+<text x="10" y="18" font-weight="bold">ENCODEUR (émetteur)</text>
+<rect x="10" y="30" width="55" height="36" rx="4" fill="#fff" stroke="#333"/><text x="37" y="53" text-anchor="middle">x</text>
+<rect x="90" y="30" width="120" height="36" rx="4" fill="#dbe9f6" stroke="#2a5d8f"/><text x="150" y="46" text-anchor="middle">gₐ : analyse</text><text x="150" y="60" text-anchor="middle" font-size="10">3×(conv + GDN)</text>
+<rect x="235" y="30" width="50" height="36" rx="4" fill="#fff" stroke="#333"/><text x="260" y="53" text-anchor="middle">y</text>
+<rect x="310" y="30" width="90" height="36" rx="4" fill="#fbe3e6" stroke="#b03a48"/><text x="355" y="46" text-anchor="middle">Q : arrondi</text><text x="355" y="60" text-anchor="middle" font-size="10">ŷ = round(y)</text>
+<rect x="425" y="30" width="120" height="36" rx="4" fill="#e3f4ea" stroke="#2e9a5b"/><text x="485" y="46" text-anchor="middle">Codeur arithm.</text><text x="485" y="60" text-anchor="middle" font-size="10">utilise p(ŷ)</text>
+<line x1="65" y1="48" x2="88" y2="48" stroke="#333" marker-end="url(#b)"/><line x1="210" y1="48" x2="233" y2="48" stroke="#333" marker-end="url(#b)"/>
+<line x1="285" y1="48" x2="308" y2="48" stroke="#333" marker-end="url(#b)"/><line x1="400" y1="48" x2="423" y2="48" stroke="#333" marker-end="url(#b)"/>
+<line x1="545" y1="48" x2="600" y2="48" stroke="#333" marker-end="url(#b)"/><text x="640" y="52" text-anchor="middle" font-weight="bold">bits</text>
+<line x1="640" y1="60" x2="640" y2="150" stroke="#333" stroke-dasharray="4 3" marker-end="url(#b)"/>
+<text x="10" y="135" font-weight="bold">DÉCODEUR (récepteur)</text>
+<rect x="425" y="150" width="120" height="36" rx="4" fill="#e3f4ea" stroke="#2e9a5b"/><text x="485" y="166" text-anchor="middle">Décodeur arithm.</text><text x="485" y="180" text-anchor="middle" font-size="10">même p(ŷ)</text>
+<rect x="330" y="150" width="70" height="36" rx="4" fill="#fff" stroke="#333"/><text x="365" y="173" text-anchor="middle">ŷ</text>
+<rect x="185" y="150" width="120" height="36" rx="4" fill="#dbe9f6" stroke="#2a5d8f"/><text x="245" y="166" text-anchor="middle">gₛ : synthèse</text><text x="245" y="180" text-anchor="middle" font-size="10">3×(IGDN + conv transp.)</text>
+<rect x="90" y="150" width="70" height="36" rx="4" fill="#fff" stroke="#333"/><text x="125" y="173" text-anchor="middle">x̂</text>
+<line x1="630" y1="168" x2="547" y2="168" stroke="#333" marker-end="url(#b)"/><line x1="425" y1="168" x2="402" y2="168" stroke="#333" marker-end="url(#b)"/>
+<line x1="330" y1="168" x2="307" y2="168" stroke="#333" marker-end="url(#b)"/><line x1="185" y1="168" x2="162" y2="168" stroke="#333" marker-end="url(#b)"/>
+<text x="340" y="215" text-anchor="middle" fill="#555">Perte : L = R + λ·D = E[−log₂ p(ŷ)] + λ·E[(x − x̂)²]</text>
+</svg>
+<h3>9.3 L'architecture exacte (article de 2017)</h3>
+<table>
+<tr><th>Étape</th><th>Analyse gₐ (encodeur)</th><th>Synthèse gₛ (décodeur)</th></tr>
+<tr><td>1</td><td>Conv 9×9, stride 4 → GDN</td><td>IGDN → conv transposée 5×5, ×2</td></tr>
+<tr><td>2</td><td>Conv 5×5, stride 2 → GDN</td><td>IGDN → conv transposée 5×5, ×2</td></tr>
+<tr><td>3</td><td>Conv 5×5, stride 2 → GDN</td><td>IGDN → conv transposée 9×9, ×4</td></tr>
+<tr><td>Canaux</td><td colspan="2">128 en niveaux de gris ; 192 en couleur (256 pour les deux débits les plus élevés)</td></tr>
+<tr><td>Réduction</td><td colspan="2">×16 en hauteur et en largeur : une image H×W donne un latent H/16 × W/16 × N</td></tr>
+</table>
+<p>Le décodeur est le « miroir » de l'encodeur, mais ses poids sont <b>appris séparément</b>. Note : la version de 2018 (hyperprior) passera à 4 couches 5×5 de stride 2, celle qu'on voit le plus souvent dans le code.</p>
+<h3>9.4 Le problème de l'arrondi et la solution du bruit uniforme</h3>
+<p>En utilisation réelle, on arrondit : ŷᵢ = round(yᵢ). Mais pendant l'entraînement, cela pose deux problèmes :</p>
+<ul>
+<li>round() a une dérivée <b>nulle</b> presque partout, donc aucun gradient ne remonte vers l'encodeur ;</li>
+<li>le débit −log₂ p(ŷ) porte sur des valeurs discrètes, donc il n'est pas dérivable par rapport à y.</li>
+</ul>
+<p><b>La solution</b> : pendant l'entraînement uniquement, on remplace l'arrondi par l'ajout d'un <b>bruit uniforme</b> :</p>
+<div class="f">ỹᵢ = yᵢ + Δyᵢ,   Δyᵢ ~ 𝒰(−½, ½)</div>
+<div class="box int"><b>Pourquoi ça marche.</b> L'erreur d'arrondi (y − round(y)) se comporte à peu près comme un bruit uniforme entre −½ et ½. Ajouter ce bruit <b>imite</b> donc la quantification, tout en restant <b>dérivable</b> (la dérivée de y + bruit vaut 1). De plus, la densité de ỹ aux entiers est <b>exactement</b> la probabilité discrète de ŷ, ce qui rend le débit estimé fiable. À l'inférence, on <b>arrondit vraiment</b> et on utilise le vrai codeur arithmétique.</div>
+<h3>9.5 Le modèle d'entropie (le prior factorisé)</h3>
+<div class="f">p(ŷ) = Πᵢ pᵢ(ŷᵢ)     R = E[ −Σᵢ log₂ pᵢ(ŷᵢ) ]</div>
+<p>Les éléments sont supposés <b>indépendants</b>. Chaque canal a sa propre distribution, la même à toutes les positions, et <b>apprise</b> (une courbe flexible ; un petit réseau dans l'« entropy bottleneck » de 2018). La GDN rend cette hypothèse raisonnable.</p>
+<h3>9.6 La perte et l'entraînement</h3>
+<div class="f">L(φ, θ, ψ) = E[ −log₂ p_ψ(ỹ) ] + λ · E[ (x − gₛ(ỹ; θ))² ],   ỹ = gₐ(x; φ) + bruit</div>
+<ul>
+<li>φ désigne l'encodeur, θ le décodeur, ψ le modèle d'entropie. <b>Tous</b> sont appris ensemble avec Adam.</li>
+<li><b>Un λ par débit</b> : pour 6 points de qualité, il faut 6 modèles.</li>
+<li>La dynamique : l'encodeur cherche des latents pas chers (beaucoup de zéros), le décodeur cherche à bien reconstruire, le prior cherche à coller à la vraie distribution de ŷ. λ arbitre entre les trois.</li>
+</ul>
+<h3>9.7 Utilisation réelle</h3>
+<ol>
+<li><b>Encodage</b> : y = gₐ(x), puis ŷ = round(y), puis codage arithmétique de chaque ŷᵢ avec pᵢ.</li>
+<li><b>Décodage</b> : décodage arithmétique (avec les <i>mêmes</i> pᵢ), puis x̂ = gₛ(ŷ).</li>
+</ol>
+<p>En pratique, les pᵢ sont pré-calculées sous forme de <b>tables de fréquences cumulées (CDF) en entiers</b>, pour que l'encodeur et le décodeur soient strictement identiques.</p>
+<h3>9.8 Les résultats</h3>
+<ul>
+<li>En PSNR, il est meilleur que JPEG et <b>JPEG 2000</b> sur Kodak, à presque tous les débits.</li>
+<li>En MS-SSIM et visuellement, le gain est <b>spectaculaire</b> : pas de blocs, pas de ringing, et les détails disparaissent proprement.</li>
+<li>La GDN fait mieux que les ReLU à nombre de couches égal.</li>
+<li>L'article établit l'interprétation formelle en VAE.</li>
+</ul>
+<h3>9.9 Les limites</h3>
+<ul>
+<li>Le prior est <b>fixe et factorisé</b> : un canal est codé pareil dans le ciel (latents ≈ 0) et dans l'herbe (latents grands). C'est du gaspillage.</li>
+<li>Il faut un modèle par débit.</li>
+<li>Le calcul est lourd comparé à une DCT 8×8.</li>
+</ul>
+<h2>10. Après 2017 : vers l'état de l'art</h2>
+<h3>10.1 L'hyperprior (Ballé, Minnen, Singh, Hwang et Johnston, ICLR 2018)</h3>
+<div class="f">z = hₐ(y) → ẑ = round(z) → σ = hₛ(ẑ) ;  ŷᵢ codé avec 𝒩(0, σᵢ²)</div>
+<p>Un second petit auto-encodeur résume « où il y a de l'énergie » dans y. ẑ est transmis en premier, comme information annexe (quelques % du débit). Le décodeur en déduit un <b>écart-type par élément</b> : les zones lisses coûtent presque 0 bit, et le modèle atteint à peu près le niveau de <b>BPG</b>.</p>
+<h3>10.2 Moyenne et contexte autorégressif (Minnen, Ballé et Toderici, NeurIPS 2018)</h3>
+<p>On prédit aussi la <b>moyenne μ</b> (modèle « mean-scale »), et on regarde les ŷ <b>déjà décodés</b> autour, comme la prédiction intra ou LOCO-I. Ce modèle <b>bat BPG</b>, mais le décodage devient <b>séquentiel</b>, donc lent et difficile à paralléliser sur GPU ou FPGA.</p>
+<h3>10.3 Les suites</h3>
+<ul>
+<li><b>Cheng et al. (CVPR 2020)</b> : mélanges de gaussiennes et attention, au niveau de VVC intra.</li>
+<li><b>Contextes parallèles</b> (ChARM 2020, Checkerboard 2021, ELIC 2022) : un décodage 10 à 100 fois plus rapide.</li>
+<li><b>Transformers</b> (TCM 2023) : ils dépassent VVC.</li>
+<li><b>Compression générative</b> (HiFiC 2020, diffusion) : des images réalistes à très bas débit.</li>
+<li><b>Codecs « overfittés » légers</b> (COIN 2021, COOL-CHIC 2023, C3 2024) : un minuscule décodeur par image, pertinent pour l'embarqué.</li>
+<li><b>JPEG AI</b> : le premier standard de codec d'image appris, finalisé en 2024-2025.</li>
+</ul>
+<h2 class="pb">11. Chronologie complète</h2>
+<table>
+<tr><th style="width:11%">Année</th><th style="width:40%">Avancée</th><th>Apport pour le modèle de Ballé</th></tr>
+<tr><td class="y">1943</td><td>Neurone formel (McCulloch et Pitts)</td><td>La brique de base des réseaux</td></tr>
+<tr><td class="y">1948</td><td>Théorie de l'information, entropie (Shannon)</td><td>Débit minimal = entropie ; le terme R de la perte</td></tr>
+<tr><td class="y">1952</td><td>Codage de Huffman</td><td>Premier codage entropique pratique</td></tr>
+<tr><td class="y">1958</td><td>Perceptron (Rosenblatt)</td><td>Premier neurone qui apprend</td></tr>
+<tr><td class="y">1959</td><td>Théorie débit-distorsion (Shannon)</td><td>Le compromis R-D à optimiser</td></tr>
+<tr><td class="y">1960-70</td><td>Codage par transformée</td><td>Le schéma transformée → quantification → entropie, conservé</td></tr>
+<tr><td class="y">1974</td><td>DCT (Ahmed, Natarajan et Rao)</td><td>La transformée linéaire que Ballé remplace</td></tr>
+<tr><td class="y">1976-87</td><td>Codage arithmétique (Rissanen, Pasco, Witten et al.)</td><td>Le codeur des latents</td></tr>
+<tr><td class="y">1980</td><td>Néocognitron (Fukushima)</td><td>L'ancêtre des CNN</td></tr>
+<tr><td class="y">1986</td><td>Rétropropagation</td><td>L'entraînement par gradient</td></tr>
+<tr><td class="y">1988</td><td>Optimisation R-D lagrangienne (Shoham et Gersho)</td><td>La forme R + λD</td></tr>
+<tr><td class="y">1989-98</td><td>LeNet (LeCun)</td><td>Les convolutions apprises</td></tr>
+<tr><td class="y">1992</td><td>JPEG ; normalisation divisive (Heeger)</td><td>La référence à battre ; l'inspiration de la GDN</td></tr>
+<tr><td class="y">1996-2000</td><td>LOCO-I / JPEG-LS ; JPEG 2000</td><td>La modélisation de contexte ; une référence à battre</td></tr>
+<tr><td class="y">2003-14</td><td>H.264, HEVC, BPG</td><td>Les références suivantes</td></tr>
+<tr><td class="y">2006</td><td>Auto-encodeurs profonds (Hinton et Salakhutdinov)</td><td>La structure encodeur / latent / décodeur</td></tr>
+<tr><td class="y">2012</td><td>AlexNet, GPU, ReLU</td><td>Le deep learning devient pratique</td></tr>
+<tr><td class="y">2013</td><td>VAE (Kingma et Welling) ; rANS (Duda)</td><td>Le cadre probabiliste ; un codeur rapide</td></tr>
+<tr><td class="y">2014</td><td>Adam</td><td>L'optimiseur</td></tr>
+<tr><td class="y">2016</td><td>GDN (Ballé et al.) ; Toderici et al.</td><td>La non-linéarité clé ; les premiers codecs neuronaux</td></tr>
+<tr><td class="y"><b>2017</b></td><td><b>Ballé, Laparra et Simoncelli (ICLR)</b> ; Theis et al.</td><td><b>Le modèle de ce cours : CNN + GDN, bruit uniforme, prior appris, bout en bout. Il bat JPEG 2000.</b></td></tr>
+<tr><td class="y">2018</td><td>Hyperprior ; mean-scale + contexte (Minnen)</td><td>Un prior adaptatif ; il bat BPG</td></tr>
+<tr><td class="y">2020</td><td>Cheng et al. ; ChARM ; CompressAI ; HiFiC</td><td>Le niveau de VVC ; des outils open source</td></tr>
+<tr><td class="y">2021-22</td><td>Checkerboard, ELIC</td><td>Un décodage parallèle</td></tr>
+<tr><td class="y">2023-25</td><td>Transformers, COOL-CHIC/C3, JPEG AI</td><td>Il dépasse VVC ; des décodeurs légers ; la normalisation</td></tr>
+</table>
+<h2>12. Lien avec le projet : Aidge, LoCod, CPU/FPGA</h2>
+<ol>
+<li><b>Entraîner</b> le modèle en Python, ou récupérer un modèle pré-entraîné dans CompressAI (<code>bmshj2018_factorized</code>, la version la plus proche de ce cours), puis l'exporter en <b>ONNX</b>.</li>
+<li><b>Aidge</b> importe l'ONNX, <b>quantifie en INT8</b>, et <b>génère du C/C++ autonome</b> pour gₐ (l'encodeur, côté satellite) ou gₛ (le décodeur).</li>
+<li><b>LoCod</b> place certaines fonctions C sur le <b>FPGA</b> (les grosses convolutions) et le reste sur le <b>CPU</b> (le codeur arithmétique, séquentiel par nature).</li>
+</ol>
+<div class="box warn"><b>Les pièges propres au modèle de Ballé</b>
+<ul>
+<li><b>La GDN n'est pas un opérateur ONNX standard</b> : elle devient une suite carré → conv 1×1 → addition de β → racine → division. Il faut vérifier qu'Aidge la gère et qu'elle se quantifie bien. En HLS, la racine et la division coûtent cher.</li>
+<li><b>Le codeur entropique n'est pas un réseau</b> : c'est du C classique (rANS ou arithmétique), avec des tables CDF. C'est un candidat CPU.</li>
+<li><b>Le déterminisme</b> : l'encodeur et le décodeur doivent avoir exactement les mêmes probabilités. Avec le prior factorisé de 2017, les CDF sont fixes : pas de problème. Avec l'hyperprior, σ doit être calculé de façon bit-exacte (INT8) des deux côtés.</li>
+<li><b>Les contraintes LoCod</b> : les fonctions doivent avoir la forme void f(struct param*, struct result*), avec des tableaux de taille fixe. Il faut donc découper en tuiles.</li>
+</ul></div>
+<h2>13. Glossaire</h2>
+<table>
+<tr><th style="width:26%">Terme</th><th>Définition</th></tr>
+<tr><td>bpp</td><td>Bits par pixel : la mesure du débit</td></tr>
+<tr><td>Entropie</td><td>L'information moyenne d'une source, et le nombre minimal de bits pour la coder</td></tr>
+<tr><td>Codage entropique</td><td>Le codage sans perte qui donne des codes courts aux symboles probables (Huffman, arithmétique, rANS)</td></tr>
+<tr><td>Quantification</td><td>Arrondir vers un ensemble fini de valeurs ; la seule étape avec perte</td></tr>
+<tr><td>MSE, PSNR, MS-SSIM</td><td>Les mesures de distorsion</td></tr>
+<tr><td>λ</td><td>Le poids du compromis entre débit et qualité</td></tr>
+<tr><td>Transformée</td><td>Un changement de représentation qui concentre l'information (DCT, ondelettes, gₐ)</td></tr>
+<tr><td>Paramètres, poids</td><td>Les nombres appris d'un réseau</td></tr>
+<tr><td>Perte (loss)</td><td>La fonction minimisée pendant l'entraînement</td></tr>
+<tr><td>Gradient, rétropropagation</td><td>La pente de la perte, et l'algorithme qui la calcule</td></tr>
+<tr><td>Convolution, stride, canal</td><td>Un filtre glissant ; son pas ; une carte produite</td></tr>
+<tr><td>Latent (y)</td><td>La représentation compacte produite par l'encodeur</td></tr>
+<tr><td>Auto-encodeur, VAE</td><td>Un réseau encodeur-décodeur ; sa version probabiliste</td></tr>
+<tr><td>Prior, modèle d'entropie</td><td>La distribution utilisée pour coder les latents</td></tr>
+<tr><td>Hyperprior</td><td>Une information annexe (z) qui rend ce prior adaptatif</td></tr>
+<tr><td>GDN / IGDN</td><td>La normalisation divisive généralisée et son inverse</td></tr>
+<tr><td>Inférence</td><td>L'utilisation du réseau entraîné</td></tr>
+<tr><td>ONNX</td><td>Le format standard d'échange de réseaux</td></tr>
+<tr><td>Quantification INT8</td><td>Des poids et activations en entiers 8 bits, pour l'embarqué. À ne pas confondre avec la quantification des latents.</td></tr>
+</table>
+<p class="small">Références : Shannon (1948, 1959) ; Ahmed et al. (1974) ; Rumelhart et al. (1986) ; LeCun et al. (1998) ; Kingma et Welling (2013) ; Ballé et al. (ICLR 2016, 2017, 2018) ; Minnen et al. (NeurIPS 2018) ; Cheng et al. (CVPR 2020) ; Bégaint et al., CompressAI (2020).</p>
+</body></html>

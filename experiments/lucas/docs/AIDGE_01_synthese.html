@@ -1,0 +1,195 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Codeur de Ballé sur PYNQ-Z2 — Synthèse</title>
+<link rel="stylesheet" href="_style_rapport.css">
+<style>
+@page{size:A4;margin:20mm 16mm 18mm 16mm;
+  @top-left{content:"Challenge AIDGE — Codeur de Ballé sur PYNQ-Z2";font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}
+  @top-right{content:"Synthèse — v1.0";font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}
+  @bottom-center{content:"Page " counter(page) " / " counter(pages);font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}}
+@page :first{@top-left{content:none}@top-right{content:none}@bottom-center{content:none}}
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="band">
+    <div class="kicker">Challenge AIDGE — Viveris / CNES</div>
+    <h1>Codeur d'images de Ballé sur PYNQ-Z2</h1>
+    <div class="st">Synthèse : de l'export Aidge brut au codeur réparti CPU / FPGA</div>
+  </div>
+  <div>
+    <table>
+      <tr><td>Type de document</td><td>Synthèse (document 1 sur 3)</td></tr>
+      <tr><td>Documents associés</td><td>2 — Solution finale détaillée ; 3 — Chronologie complète détaillée</td></tr>
+      <tr><td>Modèle</td><td>Codeur g_a de <i>bmshj2018-factorized</i> (CompressAI, qualité 3)</td></tr>
+      <tr><td>Cible</td><td>PYNQ-Z2 : Zynq-7020, 2 × Cortex-A9 à 650 MHz + FPGA Artix-7 à 100 MHz</td></tr>
+      <tr><td>Chaîne d'outils</td><td>Aidge 0.10.1, Aidge Export Acetone 0.4.0a0, LoCod (portage PYNQ-Z2), Bambu, Vivado 2026.1</td></tr>
+      <tr><td>Version / date</td><td>1.0 — 26 novembre 2026</td></tr>
+    </table>
+    <p class="small" style="margin-top:14px">Ce document donne une vue d'ensemble en quelques pages : l'objectif, le chemin parcouru étape par étape, l'architecture retenue et les chiffres clés. Les explications techniques complètes sont dans les documents 2 et 3.</p>
+  </div>
+</div>
+
+<h2>1. En une page</h2>
+<p><b>Objectif.</b> Exécuter à bord, sur une carte PYNQ-Z2 (cible « spatialisable » CPU + FPGA), le codeur d'un réseau de compression d'images de Ballé, avec la chaîne imposée Aidge → Aidge Export Acetone → LoCod, et l'optimiser en temps, mémoire et échanges CPU / FPGA, sans dégrader la compression.</p>
+
+<table class="num">
+<tr><th>Indicateur (image 64×64)</th><th>Point de départ</th><th>Solution finale</th></tr>
+<tr><td>Nœuds de calcul du graphe Aidge</td><td>16</td><td><b>7</b></td></tr>
+<tr><td>Canaux latents calculés / transmis</td><td>192</td><td><b>53</b></td></tr>
+<tr><td>Multiplications-accumulations (MAC)</td><td>172,7 M</td><td><b>149,7 M</b></td></tr>
+<tr><td>Mémoire de travail de l'export C</td><td>3,44 Mo (6,3 Mo avec l'anomalie d'Acetone)</td><td><b>1,05 Mo</b></td></tr>
+<tr><td>Export Acetone flottant, PC, 1 cœur</td><td>200 ms</td><td><b>14,8 ms</b> (8,3 ms sur 2 cœurs)</td></tr>
+<tr><td>Export Acetone flottant, carte, 2 cœurs (mode A)</td><td>536 ms</td><td><b>294 ms</b>, identique bit à bit à Aidge</td></tr>
+<tr><td>Codeur int8 sur la carte, CPU + FPGA (mode D)</td><td>251 ms (premier portage LoCod)</td><td><b>65 ms</b></td></tr>
+<tr><td>Débit / PSNR, flottant (1 248 images de test)</td><td>0,3103 bpp — 30,450 dB</td><td>identique (0 symbole différent sur 3,8 M)</td></tr>
+<tr><td>Débit / PSNR, int8</td><td>0,3135 bpp — 30,408 dB (méthode initiale)</td><td><b>0,3110 bpp — 30,434 dB</b></td></tr>
+<tr><td>Circuit FPGA</td><td>4 accélérateurs, timing +0,037 ns</td><td>2 accélérateurs à poids résidents, timing +0,167 ns, 48 % LUT</td></tr>
+</table>
+
+<div class="box key"><b>Ce qui a le plus compté.</b> (1) 139 canaux latents sur 192 ne portent aucune information : supprimés sans perte. (2) Les noyaux de calcul ont été réécrits pour le Cortex-A9 (NEON explicite, 2 cœurs, accès mémoire adaptés au cache). (3) Le FPGA ne gagne que si l'on évite de relire la mémoire : le second accélérateur garde les poids de conv2 en permanence. (4) Toutes les décisions ont été prises sur des mesures faites sur la carte elle-même, avec un diagnostic intégré au programme.</div>
+
+<h2 class="chap">2. La chaîne de production</h2>
+<figure>
+<svg width="660" height="130" viewBox="0 0 660 130" font-family="Segoe UI,Arial" font-size="11">
+  <defs><marker id="b" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#123c69"/></marker></defs>
+  <rect x="5" y="30" width="100" height="62" rx="6" fill="#eef1f5" stroke="#6b7280"/><text x="15" y="52" font-weight="bold">CompressAI</text><text x="15" y="68" font-size="9.5">PyTorch → ONNX</text><text x="15" y="82" font-size="9.5">ga.onnx</text>
+  <rect x="135" y="30" width="110" height="62" rx="6" fill="#e3edf8" stroke="#2a5d8f"/><text x="145" y="52" font-weight="bold">Aidge</text><text x="145" y="68" font-size="9.5">élagage, fusion</text><text x="145" y="82" font-size="9.5">mémoire</text>
+  <rect x="275" y="30" width="120" height="62" rx="6" fill="#e3edf8" stroke="#2a5d8f"/><text x="285" y="52" font-weight="bold">Export Acetone</text><text x="285" y="68" font-size="9.5">C flottant</text><text x="285" y="82" font-size="9.5">noyaux NEON</text>
+  <rect x="425" y="30" width="105" height="62" rx="6" fill="#edf8f1" stroke="#2e9a5b"/><text x="435" y="52" font-weight="bold">LoCod</text><text x="435" y="68" font-size="9.5">int8 CPU + FPGA</text><text x="435" y="82" font-size="9.5">Bambu, Vivado</text>
+  <rect x="560" y="30" width="95" height="62" rx="6" fill="#fff4e0" stroke="#d08b16"/><text x="570" y="52" font-weight="bold">PYNQ-Z2</text><text x="570" y="68" font-size="9.5">fpga.bin</text><text x="570" y="82" font-size="9.5">locod-cpu</text>
+  <g stroke="#123c69" stroke-width="1.6" marker-end="url(#b)"><line x1="105" y1="61" x2="133" y2="61"/><line x1="245" y1="61" x2="273" y2="61"/><line x1="395" y1="61" x2="423" y2="61"/><line x1="530" y1="61" x2="558" y2="61"/></g>
+  <text x="135" y="112" font-size="9.5" fill="#555">optim_export_acetone.py</text><text x="425" y="112" font-size="9.5" fill="#555">gen_ga_locod.py</text>
+</svg>
+<figcaption>Figure 1 — De l'ONNX aux deux fichiers chargés sur la carte.</figcaption>
+</figure>
+<ul>
+<li><b>Aidge</b> transforme le graphe du codeur : suppression des canaux inutiles, mise à zéro des coefficients négligeables, fusion des opérations du GDN, placement mémoire.</li>
+<li><b>Aidge Export Acetone</b> produit un code C flottant ; ses gabarits de calcul ont été remplacés par des noyaux écrits pour le Cortex-A9.</li>
+<li><b>LoCod</b> reçoit un fichier C unique généré à partir de l'export : les convolutions lourdes y sont calculées en entiers 8 bits, réparties entre deux accélérateurs FPGA et les deux cœurs ARM.</li>
+</ul>
+
+<h3>Le codeur et son coût</h3>
+<figure>
+<svg width="660" height="100" viewBox="0 0 660 100" font-family="Segoe UI,Arial" font-size="10">
+  <defs><marker id="c" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#555"/></marker></defs>
+  <rect x="2" y="25" width="62" height="44" rx="4" fill="#fff4e0" stroke="#d08b16"/><text x="8" y="43">image</text><text x="8" y="57">3×64×64</text>
+  <rect x="80" y="25" width="70" height="44" rx="4" fill="#e3edf8" stroke="#2a5d8f"/><text x="86" y="43">conv0</text><text x="86" y="57">9,8 M MAC</text>
+  <rect x="164" y="25" width="44" height="44" rx="4" fill="#edf8f1" stroke="#2e9a5b"/><text x="172" y="51">GDN</text>
+  <rect x="222" y="25" width="70" height="44" rx="4" fill="#cfe0f3" stroke="#2a5d8f" stroke-width="2"/><text x="228" y="43" font-weight="bold">conv2</text><text x="228" y="57">105 M (70 %)</text>
+  <rect x="306" y="25" width="44" height="44" rx="4" fill="#edf8f1" stroke="#2e9a5b"/><text x="314" y="51">GDN</text>
+  <rect x="364" y="25" width="70" height="44" rx="4" fill="#e3edf8" stroke="#2a5d8f"/><text x="370" y="43">conv4</text><text x="370" y="57">26 M</text>
+  <rect x="448" y="25" width="44" height="44" rx="4" fill="#edf8f1" stroke="#2e9a5b"/><text x="456" y="51">GDN</text>
+  <rect x="506" y="25" width="70" height="44" rx="4" fill="#e3edf8" stroke="#2a5d8f"/><text x="512" y="43">conv6</text><text x="512" y="57">2,7 M</text>
+  <rect x="590" y="25" width="66" height="44" rx="4" fill="#fbeef0" stroke="#b03a48"/><text x="596" y="43">latents</text><text x="596" y="57">53×4×4</text>
+  <g stroke="#555" marker-end="url(#c)"><line x1="64" y1="47" x2="78" y2="47"/><line x1="150" y1="47" x2="162" y2="47"/><line x1="208" y1="47" x2="220" y2="47"/><line x1="292" y1="47" x2="304" y2="47"/><line x1="350" y1="47" x2="362" y2="47"/><line x1="434" y1="47" x2="446" y2="47"/><line x1="492" y1="47" x2="504" y2="47"/><line x1="576" y1="47" x2="588" y2="47"/></g>
+  <text x="80" y="90" fill="#555">Convolutions 5×5 de pas 2 ; GDN = normalisation divisive y = x / √(β + Σ γ·x²). Total optimisé : 149,7 M MAC.</text>
+</svg>
+<figcaption>Figure 2 — Codeur g_a après optimisation. conv2 concentre 70 % du calcul.</figcaption>
+</figure>
+
+<h2 class="chap">3. La chronologie en dix étapes</h2>
+<div class="etape"><span class="badge">1</span><span class="t">Optimisation du modèle dans Aidge</span><br>
+Analyse des poids : 139 canaux latents morts supprimés (symbole toujours nul sur 1 248 images), graphe nettoyé, anomalie de mémoire Aidge / Acetone corrigée (6,3 → 1,57 Mo). Compression strictement identique.</div>
+<div class="etape"><span class="badge">2</span><span class="t">Premiers noyaux de convolution</span><br>
+Gabarit Acetone d'origine (tests de bord dans la boucle interne) remplacé : bornes calculées à la génération, puis 4 canaux de sortie à la fois. PC : 97 → 25 ms.</div>
+<div class="etape"><span class="badge">3</span><span class="t">Deuxième passe Aidge et noyaux NEON</span><br>
+70 % des coefficients γ du GDN mis à zéro, GDN fusionné en un méta-opérateur (16 → 7 nœuds, 1,05 Mo). Bibliothèque <code>noyaux_ga.h</code> : NEON explicite, 2 fils, 8 accumulateurs, identique bit à bit à Aidge. PC : 8,3 ms.</div>
+<div class="etape"><span class="badge">4</span><span class="t">Premier portage LoCod (CPU + FPGA)</span><br>
+conv0 et GDN en flottant sur le CPU, conv2/4/6 en int8 sur 4 accélérateurs FPGA (repris du portage précédent) et sur le CPU, avec répartition dynamique. Quantification améliorée par canal (0,3110 bpp / 30,43 dB). Circuit généré et validé.</div>
+<div class="etape"><span class="badge o">5</span><span class="t">Premières mesures sur la carte : 2 à 4 fois plus lent que prévu</span><br>
+A 536 ms, B 312 ms, D 251 ms. Causes identifiées : sorties de convolution hors cache, quantification lente, préparation des tuiles coûteuse, FPGA freiné par ses lectures mémoire.</div>
+<div class="etape"><span class="badge">6</span><span class="t">Corrections CPU successives guidées par le diagnostic</span><br>
+Blocs qui tiennent dans le cache, quantification NEON, produit matriciel int8 (format HWC, <code>vmull_s8</code>), conv0 en entiers, répartition adaptative. B : 312 → 79 ms.</div>
+<div class="etape"><span class="badge v">7</span><span class="t">Accélérateur FPGA v2</span><br>
+Le banc d'essai montre que le FPGA attend la DDR (poids relus, entrées relues par 4 accélérateurs). Nouveau circuit : 2 accélérateurs de 64 canaux, poids de conv2 résidents en BRAM, 128 MAC par itération. FPGA : 0,58 → 1,78 tuile/ms.</div>
+<div class="etape"><span class="badge">8</span><span class="t">GDN corrigé au niveau assembleur et priorités</span><br>
+Accumulateurs gardés en registres, blocs de pixels en cache, 1/√x en NEON, fil FPGA prioritaire. D : 74 → 65 ms.</div>
+<div class="etape"><span class="badge r">9</span><span class="t">Essai à 150 MHz : échec du timing</span><br>
+Chemin critique à 81 % de routage (BRAM pleine à 97 %) : le circuit reste à 100 MHz.</div>
+<div class="etape"><span class="badge">10</span><span class="t">Mode flux et partage réglable</span><br>
+Traitement de séries d'images avec le FPGA occupé en continu. Première mesure à 70 ms par image (le fil FPGA consommait un cœur en attente active) ; correction par attente programmée et partage réglable <code>PART_CPU</code>, à mesurer.</div>
+
+<h3>Évolution des temps mesurés sur la carte</h3>
+<figure>
+<svg width="660" height="250" viewBox="0 0 660 250" font-family="Segoe UI,Arial" font-size="9.5">
+  <text x="10" y="14" font-weight="bold" fill="#123c69">Temps par image 64×64 sur la PYNQ-Z2 (ms) — mode B (CPU seul) et mode D (CPU + FPGA)</text>
+  <line x1="60" y1="215" x2="650" y2="215" stroke="#333"/><line x1="60" y1="25" x2="60" y2="215" stroke="#333"/>
+  <g fill="#555"><text x="30" y="218">0</text><text x="24" y="158">100</text><text x="24" y="98">200</text><text x="24" y="38">300</text></g>
+  <g stroke="#e3e6ea"><line x1="60" y1="155" x2="650" y2="155"/><line x1="60" y1="95" x2="650" y2="95"/><line x1="60" y1="35" x2="650" y2="35"/></g>
+  <!-- echelle : 0,6 px par ms ; base y=215 -->
+  <g>
+  <rect x="80" y="27.5" width="26" height="187.5" fill="#9aa9bb"/><rect x="108" y="64.5" width="26" height="150.5" fill="#2e9a5b"/><text x="78" y="232">v1 (étape 5)</text>
+  <rect x="170" y="126" width="26" height="89" fill="#9aa9bb"/><rect x="198" y="122" width="26" height="93" fill="#2e9a5b"/><text x="172" y="232">cache, NEON</text>
+  <rect x="260" y="132.5" width="26" height="82.5" fill="#9aa9bb"/><rect x="288" y="130.3" width="26" height="84.7" fill="#2e9a5b"/><text x="258" y="232">répartition</text>
+  <rect x="350" y="167.4" width="26" height="47.6" fill="#9aa9bb"/><rect x="378" y="166.4" width="26" height="48.6" fill="#2e9a5b"/><text x="348" y="232">int8 HWC</text>
+  <rect x="440" y="166.5" width="26" height="48.5" fill="#9aa9bb"/><rect x="468" y="170.5" width="26" height="44.5" fill="#2e9a5b"/><text x="440" y="232">FPGA v2</text>
+  <rect x="530" y="171.9" width="26" height="43.1" fill="#9aa9bb"/><rect x="558" y="175.9" width="26" height="39.1" fill="#2e9a5b"/><text x="528" y="232">GDN, priorités</text>
+  </g>
+  <g font-weight="bold" fill="#123c69"><text x="80" y="24">312</text><text x="108" y="61">251</text><text x="170" y="122">148</text><text x="198" y="118">155</text><text x="260" y="128">137</text><text x="288" y="126">141</text><text x="352" y="163">79</text><text x="380" y="162">81</text><text x="442" y="162">81</text><text x="470" y="166">74</text><text x="532" y="168">72</text><text x="560" y="172">65</text></g>
+  <rect x="470" y="245" width="0" height="0"/>
+  <rect x="80" y="240" width="10" height="8" fill="#9aa9bb"/><text x="94" y="248">B — int8, CPU seul</text>
+  <rect x="210" y="240" width="10" height="8" fill="#2e9a5b"/><text x="224" y="248">D — int8, CPU + FPGA</text>
+</svg>
+<figcaption>Figure 3 — Chaque barre correspond à une version du programme mesurée sur la carte (moyenne de 1 à 6 images).</figcaption>
+</figure>
+
+<h2 class="chap">4. La solution finale en un schéma</h2>
+<figure>
+<svg width="660" height="270" viewBox="0 0 660 270" font-family="Segoe UI,Arial" font-size="10">
+  <defs><marker id="d" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#555"/></marker></defs>
+  <rect x="5" y="10" width="300" height="250" rx="8" fill="#f2f6fb" stroke="#2a5d8f"/>
+  <text x="15" y="28" font-weight="bold" fill="#123c69">CPU : 2 × Cortex-A9, NEON</text>
+  <rect x="20" y="40" width="270" height="30" rx="4" fill="#fff" stroke="#2a5d8f"/><text x="28" y="59">conv0 en entiers (pixels × poids int16)</text>
+  <rect x="20" y="78" width="270" height="30" rx="4" fill="#fff" stroke="#2a5d8f"/><text x="28" y="97">GDN creux + 1/√x NEON + quantification int8 (HWC)</text>
+  <rect x="20" y="116" width="270" height="30" rx="4" fill="#fff" stroke="#2a5d8f"/><text x="28" y="135">part de conv2 (tâches prises par la fin)</text>
+  <rect x="20" y="154" width="270" height="30" rx="4" fill="#fff" stroke="#2a5d8f"/><text x="28" y="173">conv4 et conv6 int8 (produit matriciel vmull_s8)</text>
+  <rect x="20" y="192" width="270" height="30" rx="4" fill="#fff" stroke="#2a5d8f"/><text x="28" y="211">fil pilote du FPGA : prépare, lance, attend</text>
+  <text x="20" y="245" fill="#555">répartition dynamique ou réglable (PART_CPU)</text>
+  <rect x="355" y="10" width="300" height="250" rx="8" fill="#eef8f1" stroke="#2e9a5b"/>
+  <text x="365" y="28" font-weight="bold" fill="#1d6b40">FPGA Artix-7, 100 MHz : 2 accélérateurs</text>
+  <rect x="370" y="44" width="125" height="90" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="378" y="62" font-weight="bold">conv2_fpga_0</text><text x="378" y="80">canaux 0 à 63</text><text x="378" y="96">poids résidents</text><text x="378" y="112">205 Ko BRAM</text><text x="378" y="126">128 MAC / itération</text>
+  <rect x="515" y="44" width="125" height="90" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="523" y="62" font-weight="bold">conv2_fpga_1</text><text x="523" y="80">canaux 64 à 127</text><text x="523" y="96">poids résidents</text><text x="523" y="112">205 Ko BRAM</text><text x="523" y="126">128 MAC / itération</text>
+  <text x="370" y="160">Une tâche = 64 canaux × 4×4 pixels</text><text x="370" y="176">Entrée : 11×11 pixels × 128 canaux, 3 872 mots</text><text x="370" y="192">≈ 2 ms de calcul + ≈ 1,7 ms de lecture DDR</text>
+  <text x="370" y="214">48 % LUT, 97 % BRAM, 6 DSP</text><text x="370" y="230">timing +0,167 ns à 100 MHz</text>
+  <line x1="290" y1="207" x2="368" y2="100" stroke="#555" marker-end="url(#d)"/>
+  <text x="300" y="150" fill="#555" font-size="9">entrée HWC</text>
+  <line x1="368" y1="120" x2="292" y2="131" stroke="#555" marker-end="url(#d)"/>
+  <text x="303" y="120" fill="#555" font-size="9">résultats</text>
+</svg>
+<figcaption>Figure 4 — Répartition des calculs de la solution finale.</figcaption>
+</figure>
+<table>
+<tr><th>Mode du programme</th><th>Rôle</th><th>Temps mesuré (carte)</th></tr>
+<tr><td>A — flottant, tout CPU</td><td>référence : identique bit à bit à Aidge</td><td>294 ms</td></tr>
+<tr><td>B — int8, CPU seul</td><td>sans FPGA</td><td>72 ms</td></tr>
+<tr><td>C — int8, conv2 sur FPGA seul</td><td>mesure du FPGA</td><td>101 ms</td></tr>
+<tr><td>D — int8, CPU + FPGA</td><td>mode de production pour une image</td><td><b>65 ms</b></td></tr>
+<tr><td>E / <code>--flux</code> — séries d'images</td><td>FPGA en continu</td><td>70 à 78 ms avant correction ; à mesurer après</td></tr>
+</table>
+<p>Tous les modes int8 donnent un résultat identique au bit près (calcul entier), vérifié à chaque exécution. La qualité sur la carte est celle attendue : PSNR moyen 29,42 dB contre 29,44 dB pour PyTorch sur 20 images, 20 symboles sur 3 072 différents du modèle flottant.</p>
+
+<h2 class="chap">5. Ce qu'il faut retenir</h2>
+<h3>Leçons techniques</h3>
+<ul>
+<li><b>Analyser les poids avant d'optimiser le code</b> : la suppression des canaux morts et des γ négligeables est gratuite en qualité.</li>
+<li><b>Le Cortex-A9 ne pardonne pas</b> : sans NEON explicite (le compilateur ne vectorise pas en <code>-O2</code>), sans respect du cache L1 de 32 Ko et sans éviter les transferts NEON → registres ordinaires, le code est 3 à 10 fois plus lent qu'attendu.</li>
+<li><b>Sur ce FPGA, la mémoire décide de tout</b> : avec LoCod, l'accélérateur lit la DDR un mot à la fois (≈ 440 ns par mot). Un accélérateur rapide doit garder ses poids et lire chaque entrée une seule fois.</li>
+<li><b>Mesurer sur la cible</b> : l'émulateur et le PC ont induit en erreur à plusieurs reprises ; le diagnostic intégré au programme a guidé chaque correction.</li>
+<li><b>Le résultat doit rester vérifiable</b> : l'export flottant est identique bit à bit à Aidge ; les modes int8 sont identiques entre eux ; la qualité est mesurée sur 1 248 images à chaque génération.</li>
+</ul>
+<h3>Pistes pour aller plus loin</h3>
+<table>
+<tr><th>Piste</th><th>Gain attendu</th><th>Effort</th></tr>
+<tr><td>Mesurer le mode flux corrigé et régler <code>PART_CPU</code></td><td>≈ 50 ms par image en débit</td><td>faible</td></tr>
+<tr><td>Modèle ré-entraîné à 64 canaux (MAC ÷ 4, tous les poids dans le FPGA)</td><td>≈ 10 à 15 ms par image</td><td>élevé (entraînement, nouveau circuit)</td></tr>
+<tr><td>Intégrer le codeur entropique rANS de l'équipe</td><td>chaîne complète mesurée à bord</td><td>moyen</td></tr>
+<tr><td>Lecture DDR 64 bits ou en rafales (modifier l'enveloppe LoCod)</td><td>FPGA ≈ 2 fois plus rapide</td><td>élevé</td></tr>
+<tr><td>Fréquence 111 MHz</td><td>≈ 1 à 2 ms</td><td>faible, gain marginal</td></tr>
+</table>
+
+</body>
+</html>

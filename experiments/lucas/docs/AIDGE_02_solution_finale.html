@@ -1,0 +1,2818 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Codeur de Ballé sur PYNQ-Z2 — Solution finale détaillée</title>
+<link rel="stylesheet" href="_style_rapport.css">
+<style>
+@page{size:A4;margin:20mm 16mm 18mm 16mm;
+  @top-left{content:"Challenge AIDGE — Codeur de Ballé sur PYNQ-Z2";font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}
+  @top-right{content:"Solution finale détaillée — v1.0";font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}
+  @bottom-center{content:"Page " counter(page) " / " counter(pages);font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}}
+@page :first{@top-left{content:none}@top-right{content:none}@bottom-center{content:none}}
+pre.src{font-size:7.4pt;line-height:1.28;page-break-inside:auto;break-inside:auto;white-space:pre-wrap;word-break:break-all}
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="band">
+    <div class="kicker">Challenge AIDGE — Viveris / CNES</div>
+    <h1>Codeur d'images de Ballé sur PYNQ-Z2</h1>
+    <div class="st">Solution finale détaillée : modèle optimisé dans Aidge, export Acetone, codeur int8 réparti CPU / FPGA avec LoCod</div>
+  </div>
+  <div>
+    <table>
+      <tr><td>Type de document</td><td>Description technique de référence (document 2 sur 3)</td></tr>
+      <tr><td>Documents associés</td><td>1 — Synthèse ; 3 — Chronologie complète détaillée</td></tr>
+      <tr><td>Modèle</td><td>Codeur g_a de <i>bmshj2018-factorized</i> (CompressAI, qualité 3, N = 128, M = 192)</td></tr>
+      <tr><td>Cible</td><td>PYNQ-Z2 : Zynq-7020 (2 × Cortex-A9 à 650 MHz, NEON ; FPGA Artix-7), 512 Mo DDR3, PetaLinux 2024.1</td></tr>
+      <tr><td>Outils</td><td>Aidge 0.10.1, Aidge Export Acetone 0.4.0a0, LoCod (portage PYNQ-Z2 du projet), Bambu, Vivado 2026.1, SDK PetaLinux 2024.1 (gcc 12.2)</td></tr>
+      <tr><td>État décrit</td><td>Export <code>export_ga_acetone_optim</code> ; programme LoCod <code>aidge_locod_optim</code> avec accélérateur v2 (<code>build/aidge_locod_v2</code>)</td></tr>
+      <tr><td>Version / date</td><td>1.0 — 26 novembre 2026</td></tr>
+    </table>
+    <p class="small" style="margin-top:14px">Ce document décrit l'état final de la solution, au niveau de détail nécessaire pour la comprendre, la reconstruire, la vérifier et la faire évoluer : formats de données, schémas numériques, organisation des boucles, choix d'implémentation et leurs raisons, mesures, limites. L'historique des versions intermédiaires est dans le document 3.</p>
+  </div>
+</div>
+
+<div class="toc">
+<h2>Sommaire</h2>
+<ol>
+<li><a href="#c1">Objet et périmètre</a></li>
+<li><a href="#c2">Architecture d'ensemble</a></li>
+<li><a href="#c3">Le modèle et ses transformations dans Aidge</a></li>
+<li><a href="#c4">L'export Acetone et la bibliothèque noyaux_ga.h</a></li>
+<li><a href="#c5">Schéma numérique du chemin int8</a></li>
+<li><a href="#c6">L'accélérateur FPGA v2</a></li>
+<li><a href="#c7">Le programme CPU (ga_locod_core.c)</a></li>
+<li><a href="#c8">Le mode flux et le partage réglable</a></li>
+<li><a href="#c9">Le générateur gen_ga_locod.py</a></li>
+<li><a href="#c10">Construction, déploiement et utilisation</a></li>
+<li><a href="#c11">Vérifications</a></li>
+<li><a href="#c12">Performances mesurées et modèle de temps</a></li>
+<li><a href="#c13">Limites et pistes d'amélioration</a></li>
+</ol>
+<h3>Annexes</h3>
+<ul style="list-style:none;padding-left:18px;line-height:1.42;font-size:10.2pt">
+<li><a href="#aA">A — Formats de données et coordonnées</a></li>
+<li><a href="#aB">B — Constantes et paramètres réglables</a></li>
+<li><a href="#aC">C — Arborescence des fichiers</a></li>
+<li><a href="#aD">D — Anomalies d'outils et contournements</a></li>
+<li><a href="#aE">E — Glossaire</a></li>
+<li><a href="#aF">F — Code source commenté</a></li>
+</ul>
+</div>
+
+<!-- ======================================================== 1 -->
+<h2 class="chap" id="c1">1. Objet et périmètre</h2>
+<p>La solution comporte deux livrables, produits par une même chaîne automatisée :</p>
+<ol>
+<li><b>L'export Acetone optimisé</b> (<code>export_aidge/bmshj2018-factorized/export_ga_acetone_optim/</code>) : le codeur en C flottant, généré par Aidge Export Acetone à partir du graphe optimisé dans Aidge, avec des noyaux de calcul dédiés au Cortex-A9. Son résultat est <b>identique bit à bit</b> à l'exécution du graphe optimisé par le backend CPU d'Aidge. Il ne dépend d'aucun circuit.</li>
+<li><b>Le programme LoCod</b> (<code>locod_sandbox/aidge_locod_optim/ga_locod.c</code> et le circuit associé dans <code>locod_sandbox/build/aidge_locod_v2/</code>) : le même codeur, avec les convolutions conv2, conv4 et conv6 calculées en entiers 8 bits ; conv2 est réparti entre deux accélérateurs FPGA et les deux cœurs ARM. Les poids sont lus dans l'export Acetone, ce qui garde la continuité de la chaîne Aidge → Acetone → LoCod.</li>
+</ol>
+<p>Le périmètre est le <b>codeur g_a</b> (image 64 × 64 → latents). Le codage entropique et le décodeur g_s ne sont utilisés que pour mesurer la qualité (débit en bits par pixel, PSNR).</p>
+
+<h3>1.1 Exigences prises en compte</h3>
+<table>
+<tr><th>Exigence</th><th>Réponse de la solution</th></tr>
+<tr><td>Chaîne imposée Aidge → Acetone → LoCod</td><td>Toutes les transformations du modèle sont faites dans Aidge ; le C est produit par Acetone ; le programme LoCod est généré à partir de l'export Acetone.</td></tr>
+<tr><td>Ne pas dégrader la compression</td><td>Export flottant : 0 symbole transmis différent sur 3,8 millions. Chemin int8 : 0,3110 bpp / 30,434 dB contre 0,3103 / 30,450.</td></tr>
+<tr><td>Mémoire réduite</td><td>Mémoire de travail de l'export : 1,05 Mo ; poids : 4,19 Mo (float) ou ≈ 1 Mo (int8).</td></tr>
+<tr><td>Utiliser le FPGA et optimiser les échanges PS / PL</td><td>2 accélérateurs à poids résidents ; seule l'entrée d'une tâche (15,5 Ko) est écrite en mémoire partagée ; attente programmée sans scrutation continue.</td></tr>
+<tr><td>Résultats vérifiables</td><td>Contrôles intégrés au programme (bit à bit entre modes, référence Python), évaluation sur 1 248 images à chaque génération.</td></tr>
+</table>
+
+<!-- ======================================================== 2 -->
+<h2 class="chap" id="c2">2. Architecture d'ensemble</h2>
+<h3>2.1 Chaîne de production</h3>
+<figure>
+<svg width="660" height="200" viewBox="0 0 660 200" font-family="Segoe UI,Arial" font-size="10">
+  <defs><marker id="m1" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#123c69"/></marker></defs>
+  <rect x="5" y="10" width="120" height="50" rx="5" fill="#eef1f5" stroke="#6b7280"/><text x="12" y="30" font-weight="bold">ga.onnx</text><text x="12" y="46">g_a CompressAI, opset 13</text>
+  <rect x="160" y="10" width="200" height="50" rx="5" fill="#e3edf8" stroke="#2a5d8f"/><text x="168" y="30" font-weight="bold">optim_export_acetone.py</text><text x="168" y="46">Aidge (Windows, py_env_aidge)</text>
+  <rect x="400" y="10" width="255" height="50" rx="5" fill="#e3edf8" stroke="#2a5d8f"/><text x="408" y="30" font-weight="bold">export_ga_acetone_optim/</text><text x="408" y="46">forward.c, noyaux_ga.h, paramètres, main.c</text>
+  <rect x="160" y="85" width="200" height="50" rx="5" fill="#edf8f1" stroke="#2e9a5b"/><text x="168" y="105" font-weight="bold">gen_ga_locod.py</text><text x="168" y="121">WSL, venv_compressai</text>
+  <rect x="400" y="85" width="255" height="50" rx="5" fill="#edf8f1" stroke="#2e9a5b"/><text x="408" y="105" font-weight="bold">ga_locod.c (fichier unique, 25 Mo)</text><text x="408" y="121">ga_locod_core.c + noyaux + données</text>
+  <rect x="160" y="150" width="200" height="44" rx="5" fill="#fff4e0" stroke="#d08b16"/><text x="168" y="169" font-weight="bold">run_board.sh → locod.sh</text><text x="168" y="185">Bambu, Vivado, SDK</text>
+  <rect x="400" y="150" width="255" height="44" rx="5" fill="#fff4e0" stroke="#d08b16"/><text x="408" y="169" font-weight="bold">fpga.bin + locod-cpu</text><text x="408" y="185">build/aidge_locod_v2/</text>
+  <g stroke="#123c69" stroke-width="1.5" marker-end="url(#m1)"><line x1="125" y1="35" x2="158" y2="35"/><line x1="360" y1="35" x2="398" y2="35"/><line x1="527" y1="60" x2="300" y2="85"/><line x1="360" y1="110" x2="398" y2="110"/><line x1="527" y1="135" x2="300" y2="150"/><line x1="360" y1="172" x2="398" y2="172"/></g>
+</svg>
+<figcaption>Figure 2.1 — Enchaînement des scripts. Chaque étape lit uniquement la sortie de la précédente.</figcaption>
+</figure>
+
+<h3>2.2 Répartition des calculs dans le programme LoCod</h3>
+<table>
+<tr><th>Étape</th><th>Exécutant</th><th>Format</th><th>MAC</th><th>Implémentation</th></tr>
+<tr><td>conv0 3 → 128, 64×64 → 32×32</td><td>CPU, 2 fils</td><td>pixels uint8 × poids int16 → int32 → float</td><td>9,8 M</td><td><code>conv0_int16</code></td></tr>
+<tr><td>GDN 1 + quantification</td><td>CPU, 2 fils</td><td>float → int8 HWC</td><td>4,1 M</td><td><code>gdn_quant</code> (rapide ou exacte, choisie au démarrage)</td></tr>
+<tr><td>conv2 128 → 128, 32×32 → 16×16</td><td><b>FPGA (2 accél.) + CPU</b></td><td>int8 × int8 → int32 → float</td><td>104,9 M</td><td><code>conv2_fpga_0/1</code> et <code>tuile_cpu</code></td></tr>
+<tr><td>GDN 3 + quantification</td><td>CPU, 2 fils</td><td>float → int8 HWC</td><td>1,6 M</td><td><code>gdn_quant</code></td></tr>
+<tr><td>conv4 128 → 128, 16×16 → 8×8</td><td>CPU, 2 fils</td><td>int8 → int32 → float</td><td>26,2 M</td><td><code>tuile_cpu</code></td></tr>
+<tr><td>GDN 5 + quantification</td><td>CPU, 2 fils</td><td>float → int8 HWC</td><td>0,3 M</td><td><code>gdn_quant</code></td></tr>
+<tr><td>conv6 128 → 53 (complété à 64), 8×8 → 4×4</td><td>CPU, 2 fils</td><td>int8 → int32 → float</td><td>2,7 M</td><td><code>tuile_cpu</code></td></tr>
+</table>
+<p>conv4 et conv6 restent sur le CPU parce que la BRAM du FPGA est occupée à 97 % par les poids de conv2 : y ajouter les poids de conv4 (410 Ko en int8) est impossible, et les relire depuis la DDR coûterait plus cher que de calculer sur le CPU (voir 6.6).</p>
+
+<h3>2.3 Les modes d'exécution</h3>
+<table>
+<tr><th>Mode</th><th>Description</th><th>Usage</th></tr>
+<tr><td>A</td><td>Tout en flottant sur le CPU, mêmes noyaux que l'export Acetone</td><td>Référence exacte (identique à Aidge)</td></tr>
+<tr><td>B</td><td>int8, toutes les convolutions sur le CPU</td><td>Sans FPGA ; base de comparaison</td></tr>
+<tr><td>C</td><td>int8, conv2 entièrement sur le FPGA, conv4 / conv6 sur le CPU</td><td>Mesure du FPGA</td></tr>
+<tr><td>D</td><td>int8, conv2 réparti dynamiquement FPGA + CPU</td><td>Production pour une image (sortie <code>latents.bin</code>)</td></tr>
+<tr><td>E / <code>--flux</code></td><td>Séries d'images, FPGA occupé en continu sur conv2 de l'image suivante</td><td>Production pour une grande image découpée en tuiles</td></tr>
+</table>
+
+<h3>2.4 Plateforme : ce qui conditionne les choix</h3>
+<table class="kv">
+<tr><td>Processeur</td><td>2 × Cortex-A9 à 650 MHz, exécution dans l'ordre, unité NEON 64 bits (une opération vectorielle 128 bits occupe 2 cycles), VFPv3 sans multiplication-addition fusionnée.</td></tr>
+<tr><td>Caches</td><td>L1 données 32 Ko par cœur (4 voies, lignes de 32 octets) ; L2 512 Ko partagé.</td></tr>
+<tr><td>Compilation imposée par LoCod</td><td>Options du SDK : <code>-O2 -pipe -g</code>, sans possibilité d'en ajouter. gcc ne vectorise pas le flottant en NEON sans <code>-ffast-math</code> (10 boucles vectorisées contre 129 avec).</td></tr>
+<tr><td>Bibliothèques</td><td>Pas de libgomp (pas d'OpenMP) ; pthreads disponibles dans la glibc sans option d'édition de liens.</td></tr>
+<tr><td>FPGA</td><td>Artix-7 (53 200 LUT, 140 BRAM de 36 Kb, 220 DSP), horloge 100 MHz fournie par le PS.</td></tr>
+<tr><td>Liaison PS / PL (portage LoCod)</td><td>Registres de commande via AXI GP0 ; accès des accélérateurs à la DDR via un port AXI HP0 64 bits partagé, interface Bambu 32 bits, un mot par accès (≈ 44 cycles à 100 MHz, ≈ 440 ns, mesuré).</td></tr>
+</table>
+
+<!-- ======================================================== 3 -->
+<h2 class="chap" id="c3">3. Le modèle et ses transformations dans Aidge</h2>
+<h3>3.1 Le codeur d'origine</h3>
+<p>Le codeur g_a de Ballé (2017) enchaîne quatre convolutions 5×5 de pas 2 avec remplissage de 2 pixels nuls, séparées par trois GDN :</p>
+<div class="f">y<sub>c</sub> = x<sub>c</sub> / √( β<sub>c</sub> + Σ<sub>i</sub> γ<sub>c,i</sub> · x<sub>i</sub><sup>2</sup> )</div>
+<p>Le fichier <code>ga.onnx</code> (script <code>export_balle.py</code>, opset 13) réécrit chaque GDN en opérateurs standard : <code>Mul</code> (x·x), <code>Conv</code> 1×1 (γ en poids, β en biais), <code>Sqrt</code>, <code>Div</code>. Chargé dans Aidge, le graphe compte 16 nœuds de calcul (4 <code>PaddedConv2D</code>, 3 <code>Conv2D</code>, 3 <code>Mul</code>, 3 <code>Sqrt</code>, 3 <code>Div</code>) et 14 producteurs, soit 1 493 312 paramètres.</p>
+<p>Les latents y sont quantifiés en symboles <code>round(y − médiane)</code>, la médiane venant du modèle d'entropie factorisé. Ce sont ces symboles qui sont codés : toute optimisation est jugée sur leur conservation.</p>
+
+<h3>3.2 Élagage des 139 canaux latents morts</h3>
+<p>Pour chaque canal de sortie de conv6, la somme Σ|w| sépare deux populations sans recouvrement : 139 canaux entre 0,057 et 0,071, 53 canaux au-dessus de 1. Seuil retenu : 0,1. Vérification (<code>etude_canaux_morts.py</code>, CompressAI, 1 248 images de test) : le symbole des 139 canaux vaut toujours 0 ; la sortie s'écarte de son biais d'au plus 9,2·10<sup>−5</sup>, alors qu'un changement de symbole demanderait 0,4997.</p>
+<p>Mise en œuvre (<code>elaguer_conv6</code>) : les tenseurs des producteurs de poids et de biais de <code>data_6_Conv</code> sont remplacés par leurs 53 lignes actives, et l'attribut <code>out_channels</code> du <code>Conv2D</code> interne au méta-opérateur est mis à jour. La correspondance est écrite dans <code>canaux_latents.json</code> (indices des canaux actifs et morts, médianes des canaux morts) ; au sol, le format 192×4×4 se reconstitue en plaçant la médiane dans les canaux morts (<code>latents_vers_192()</code> dans <code>main.c</code>).</p>
+
+<h3>3.3 Mise à zéro des petits coefficients γ</h3>
+<p>Les γ sont produits par une reparamétrisation à plancher : la plupart restent collés à une valeur infime. Coefficients ≤ 10<sup>−6</sup> mis à zéro (<code>elaguer_gamma</code>) : il en reste 4 048, 6 200 et 4 829 dans les trois GDN (15 077 sur 49 152, 30,7 %). Étude PyTorch : 1 symbole différent sur 3 833 856 ; chaîne complète : 0. Le coût des GDN passe de 22,0 M à 6,0 M MAC.</p>
+<table class="num">
+<tr><th>Seuil sur γ</th><th>γ conservés</th><th>Symboles différents (sur 3 833 856)</th></tr>
+<tr><td>aucun</td><td>90,4 %</td><td>—</td></tr>
+<tr><td><b>10<sup>−6</sup> (retenu)</b></td><td><b>30,7 %</b></td><td><b>1</b></td></tr>
+<tr><td>10<sup>−4</sup></td><td>28,3 %</td><td>4</td></tr>
+<tr><td>10<sup>−3</sup></td><td>26,8 %</td><td>99</td></tr>
+<tr><td>seuil relatif 10<sup>−2</sup></td><td>19,8 %</td><td>6 598</td></tr>
+</table>
+
+<h3>3.4 Fusion du GDN en méta-opérateur</h3>
+<pre>aidge_core.fuse_to_metaops(model, "Mul->Conv2D->Sqrt-0-1>Div", "GDN")</pre>
+<p><code>-0-1&gt;</code> relie la sortie 0 de <code>Sqrt</code> à l'entrée 1 de <code>Div</code>. Le méta-opérateur a cinq entrées (x, x, γ, β, x) et une sortie ; Aidge l'exécute par son micro-graphe. Les nœuds créés sont anonymes et l'export refuse les nœuds sans nom : ils sont nommés <code>data_1_GDN</code>, <code>data_3_GDN</code>, <code>data_5_GDN</code>. Le graphe final compte <b>7 nœuds de calcul</b>.</p>
+
+<h3>3.5 Nettoyage et placement mémoire</h3>
+<ul>
+<li><code>remove_identity</code>, <code>set_producers_constant</code>, <code>constant_folding</code>.</li>
+<li>Remplissage et convolution restent dans <code>PaddedConv2D</code> (le gabarit <code>Pad</code> d'Acetone 0.4 est faux en 4 dimensions).</li>
+<li>Placement mémoire par <code>generate_optimized_memory_info</code>, encapsulé dans <code>memoire_optimisee()</code> qui divise tailles et décalages par 4 : Aidge 0.10 renvoie des octets, et <code>scheduler_export</code> d'Acetone 0.4 les remultiplie par la taille du type.</li>
+</ul>
+<table class="num">
+<tr><th>État</th><th>Taille de mem[]</th></tr>
+<tr><td>Un tampon par tenseur</td><td>3,44 Mo</td></tr>
+<tr><td>Placement optimisé sans correction</td><td>6,29 Mo</td></tr>
+<tr><td>Placement optimisé corrigé</td><td>1,57 Mo</td></tr>
+<tr><td><b>Corrigé, GDN fusionné (final)</b></td><td><b>1,05 Mo</b></td></tr>
+</table>
+<p>Les noyaux ajoutent des tampons temporaires : entrée bordée de la convolution (au plus 663 Ko pour conv2, alloués le temps de l'appel) et tampons par fil du GDN (au plus 32 Ko).</p>
+
+<h3>3.6 Le script optim_export_acetone.py</h3>
+<table>
+<tr><th>Étape</th><th>Fonction</th><th>Effet</th></tr>
+<tr><td>1</td><td><code>charger()</code></td><td><code>load_onnx</code> + <code>remove_identity</code></td></tr>
+<tr><td>2</td><td><code>optimiser()</code></td><td>élagage conv6, élagage γ, <code>forward_dims</code>, producteurs constants, repliement, fusion GDN (sauf <code>--noyau-acetone</code>)</td></tr>
+<tr><td>3</td><td><code>executer_cpu()</code></td><td>exécution origine / optimisé sur 5 entrées avec le backend CPU ; écart maximal attendu 7,6·10<sup>−6</sup> (seuil d'arrêt 10<sup>−2</sup>)</td></tr>
+<tr><td>4</td><td>export</td><td>gabarits remplacés, méta-opérateur GDN déclaré, <code>scheduler_export</code> avec <code>memoire_optimisee</code>, copie de <code>noyaux_ga.h</code> et du README, <code>generate_libdnn</code></td></tr>
+<tr><td>5</td><td>fichiers annexes</td><td><code>canaux_latents.json</code>, références <code>data/entree_ref.bin</code> / <code>sortie_ref.bin</code>, <code>main.c</code></td></tr>
+</table>
+<p>Options : <code>--noyau-acetone</code> (gabarits d'origine, sans fusion, pour comparer) ; <code>--sortie DOSSIER</code>. La régénération efface le dossier d'export, y compris le binaire ARM.</p>
+
+<!-- ======================================================== 4 -->
+<h2 class="chap" id="c4">4. L'export Acetone et la bibliothèque noyaux_ga.h</h2>
+<h3>4.1 Intégration dans Acetone</h3>
+<p>Acetone associe à chaque type d'opérateur une classe d'export (<code>ExportNodeAcetone</code>) et un gabarit Jinja. Le script, sans modifier le paquet installé :</p>
+<ul>
+<li>remplace le gabarit des classes <code>PaddedConv2d</code> et <code>Conv2d</code> par <code>conv2d_rapide.jinja</code>, qui émet un appel à <code>conv_f32()</code>, et ajoute <code>noyaux_ga.h</code> à leurs inclusions ;</li>
+<li>déclare le méta-opérateur par <code>ExportLibAcetone.register_metaop("GDN", …)</code> : la classe <code>GDNAcetone</code> lit γ dans le graphe, construit sa forme creuse CSR (débuts de ligne, colonnes, valeurs en hexadécimal exact) et la passe au gabarit <code>gdn.jinja</code>, qui émet des tableaux statiques et un appel à <code>gdn_f32()</code>.</li>
+</ul>
+<pre>// data_2_Conv : Conv2D 5x5 pas 2, 128 -> 128 canaux, 32x32 -> 16x16 (noyaux_ga.h)
+float *data_2_Conv_output_0 = (float*) (mem + 0);
+conv_f32(data_1_GDN_output_0, 128, 32, 32,
+         data_2_weight_output_0, data_2_bias_output_0,
+         data_2_Conv_output_0, 128, 16, 16, 5, 2, 2);</pre>
+
+<h3>4.2 Abstraction vectorielle</h3>
+<table>
+<tr><th>Macro</th><th>NEON (ARM)</th><th>SSE2 (PC)</th></tr>
+<tr><td><code>V_LD(p)</code></td><td><code>vld1q_f32</code></td><td><code>_mm_loadu_ps</code></td></tr>
+<tr><td><code>V_ST(p,v)</code></td><td><code>vst1q_f32</code></td><td><code>_mm_storeu_ps</code></td></tr>
+<tr><td><code>V_LD2(p)</code> (un élément sur deux)</td><td><code>vld2q_f32(p).val[0]</code></td><td>2 chargements + <code>_mm_shuffle_ps</code></td></tr>
+<tr><td><code>V_LDDUP(p)</code></td><td><code>vld1q_dup_f32</code></td><td><code>_mm_load1_ps</code></td></tr>
+<tr><td><code>V_MLAV(a,v,w)</code></td><td><code>vmlaq_f32</code> (non fusionnée)</td><td><code>_mm_add_ps(a, _mm_mul_ps(v,w))</code></td></tr>
+</table>
+<p>Sans NEON ni SSE2, une version C portable de mêmes structure et ordre de calcul est utilisée.</p>
+
+<h3>4.3 conv_f32 : convolution flottante</h3>
+<p>Signature : <code>conv_f32(x, CI, H, W, w, b, y, C, OH, OW, K, S, P)</code>.</p>
+<ol>
+<li><b>Entrée bordée commune</b> : le fil appelant alloue <code>xp</code> de CI × (H+2P) × (W+2P) flottants (+8 de marge pour les lectures <code>vld2</code>), le met à zéro et y recopie l'entrée. Toutes les lectures deviennent régulières, sans test de bord.</li>
+<li><b>Répartition</b> : les blocs de 4 canaux de sortie sont partagés entre <code>noyaux_nb_fils</code> fils (2 par défaut) ; chaque fil reçoit une plage contiguë.</li>
+<li><b>Blocs en cache</b> : chaque fil termine un bloc de 4 canaux sur <b>tous</b> les canaux d'entrée avant de passer au suivant. Le bloc (4 × OH × OW flottants : 16 Ko pour conv0, 4 Ko pour conv2) reste dans le cache L1. L'ordre inverse (canal d'entrée à l'extérieur) relisait toutes les sorties 5 × CI fois et saturait le cache L2 sur Cortex-A9.</li>
+<li><b>Boucle interne</b> (<code>conv_canal</code>), pour un canal d'entrée i et une ligne h du noyau : 4 canaux × 8 pixels de sortie en 8 accumulateurs vectoriels ; pour chaque colonne q du noyau, deux lectures <code>V_LD2</code> (pixels pairs pour le pas 2) et 8 <code>V_MLAV</code> avec les poids chargés par <code>V_LDDUP</code>. Restes par paquets de 4, puis scalaires.</li>
+</ol>
+<p>Huit accumulateurs indépendants couvrent la latence de <code>VMLA.F32</code> sur Cortex-A9 (≈ 9 cycles) ; quatre laissaient l'unité inoccupée. Charger les poids par <code>vld1q_dup</code> évite le passage par un registre scalaire.</p>
+
+<h3>4.4 gdn_f32 : GDN exact</h3>
+<ul>
+<li>Pixels traités par blocs de 32 (<code>GDN_BLOC</code>), répartis entre les fils.</li>
+<li>Pour un bloc : x² de tous les canaux dans un tampon <code>x2[128][32]</code> par fil (<code>__thread</code>), puis pour chaque canal c, la somme β<sub>c</sub> + Σ γ<sub>c,i</sub>·x²<sub>i</sub> sur les seuls coefficients non nuls de la ligne c (CSR), en 8 accumulateurs vectoriels.</li>
+<li>Racine et division par l'unité flottante scalaire, exactes.</li>
+</ul>
+
+<h3>4.5 Exactitude bit à bit</h3>
+<ol>
+<li>Chaque sortie reçoit ses termes dans l'ordre d'Aidge : biais, puis canal d'entrée, ligne, colonne. Les voies vectorielles portent sur des pixels différents, jamais sur les termes d'une même somme.</li>
+<li><code>VMLA.F32</code> NEON arrondit produit et somme séparément, comme le calcul scalaire ; le Cortex-A9 n'a pas de FMA.</li>
+<li>Ajouter un produit par zéro (remplissage) ou sauter un γ nul ne change pas une somme non nulle.</li>
+<li>Seule différence possible : les nombres dénormaux, ramenés à zéro par NEON ; jamais rencontrés. <code>-march=native</code> sur PC autorise la FMA dans le code scalaire (écart ≈ 10<sup>−5</sup>).</li>
+</ol>
+<p>Vérifié : écart 0 avec Aidge en <code>-O2</code> et <code>-O3</code>, 1 et 2 fils, sur PC (SSE2) et sur ARM (NEON, sous QEMU et dans le mode A sur la carte).</p>
+
+<h3>4.6 Performances de l'export</h3>
+<table class="num">
+<tr><th>Plateforme</th><th>1 fil</th><th>2 fils</th></tr>
+<tr><td>PC (WSL), gcc -O3</td><td>14,8 ms</td><td>8,3 ms</td></tr>
+<tr><td>PYNQ-Z2 (mode A, mêmes noyaux)</td><td>565 ms</td><td>294 ms</td></tr>
+</table>
+<p>Sur la carte, le flottant atteint ≈ 0,5 G MAC/s sur 2 cœurs : l'unité NEON du Cortex-A9 traite un vecteur flottant de 4 voies en 2 cycles, et le code est aussi limité par les accès mémoire. Le chemin int8 est environ 4 fois plus rapide (chapitre 7).</p>
+
+<h3>4.7 Contenu et utilisation de l'export</h3>
+<table>
+<tr><th>Élément</th><th>Rôle</th></tr>
+<tr><td><code>dnn/src/forward.c</code>, <code>dnn/include/forward.h</code></td><td><code>model_forward(const float *image, float **latents)</code></td></tr>
+<tr><td><code>dnn/src/noyaux_ga.h</code></td><td>noyaux de convolution et de GDN</td></tr>
+<tr><td><code>dnn/include/parameters/</code></td><td>poids et biais (hexadécimal exact)</td></tr>
+<tr><td><code>main.c</code></td><td>test de référence, conversion de fichiers, chronométrage, <code>latents_vers_192()</code></td></tr>
+<tr><td><code>data/entree_ref.bin</code>, <code>data/sortie_ref.bin</code></td><td>entrée et sortie de référence calculées par Aidge</td></tr>
+<tr><td><code>canaux_latents.json</code></td><td>correspondance des 53 canaux, médianes des canaux morts</td></tr>
+</table>
+<pre>gcc -O3 -pthread -I dnn -I dnn/include main.c dnn/src/forward.c -lm -o bin/run_export
+./bin/run_export                         # comparaison avec data/sortie_ref.bin
+./bin/run_export image.bin latents.bin   # 1x3x64x64 float32 NCHW [0,1] -> 53x4x4 float32
+./bin/run_export --bench 20              # temps moyen
+# -DNB_THREADS=1 : un seul fil</pre>
+
+<!-- ======================================================== 5 -->
+<h2 class="chap" id="c5">5. Schéma numérique du chemin int8</h2>
+<h3>5.1 conv0 en entiers</h3>
+<p>Les pixels sont des entiers de 0 à 255 ; l'image normalisée vaut p / 255. Les poids de conv0 sont quantifiés sur 16 bits par canal de sortie :</p>
+<div class="f">s<sub>0</sub>[c] = max|w<sub>0</sub>[c]| / 32 767 ; &nbsp; w16 = round(w<sub>0</sub> / s<sub>0</sub>[c]) ; &nbsp; S0C[c] = s<sub>0</sub>[c] / 255</div>
+<div class="f">acc = Σ w16 · p (int32 exact) ; &nbsp; z<sub>0</sub> = (float) acc · S0C[c] + b<sub>0</sub>[c]</div>
+<p>La somme maximale (255 × 32 767 × 75 ≈ 6,3·10<sup>8</sup>) tient dans un int32. La précision relative des poids (1/32 767) est négligeable devant celle des activations int8 qui suivent.</p>
+
+<h3>5.2 Quantification des activations : une échelle par canal, compensée dans les poids</h3>
+<p>Pour chaque GDN k et chaque canal c, l'échelle s<sub>a</sub>[k][c] est le centile 99,99 de |x| sur 1 000 images du jeu d'apprentissage (graine fixe), divisé par 127. Le programme stocke l'inverse <code>INV_S</code> = 1 / s<sub>a</sub> (float32) et calcule :</p>
+<div class="f">a = clamp( round( x · INV_S[c] ), −127, 127 )</div>
+<p>L'arrondi au plus proche pair est fait par l'astuce <code>(v + 1,5·2<sup>23</sup>) − 1,5·2<sup>23</sup></code>, identique à <code>rintf</code> pour |v| &lt; 2<sup>22</sup> (au-delà, la saturation à ±127 s'applique de toute façon) ; en NEON : <code>vmul</code>, <code>vadd</code>, <code>vsub</code>, <code>vmax</code>, <code>vmin</code>, <code>vcvt</code>, <code>vmovn</code>.</p>
+<p>L'échelle propre à chaque canal d'entrée est absorbée par les poids de la convolution suivante :</p>
+<div class="f">Σ<sub>c</sub> w[o][c]·x[c] ≈ Σ<sub>c</sub> (w[o][c]·s<sub>a</sub>[c])·a[c]</div>
+<div class="f">w′ = w·s<sub>a</sub>[c] ; &nbsp; s<sub>w</sub>[o] = max|w′[o]| / 127 ; &nbsp; wq = clamp(round(w′ / s<sub>w</sub>[o]), −127, 127)</div>
+<div class="f">acc[o] = Σ wq·a (int32 exact) ; &nbsp; z[o] = (float) acc[o] · s<sub>w</sub>[o] + b[o]</div>
+<p>Le matériel calcule exactement le même produit entier qu'avec une échelle par couche ; seule la quantification sur le CPU et les valeurs des poids changent. Les échelles par canal varient d'un facteur 7 à 70 dans une même couche (tableau ci-dessous) : une échelle unique gaspillait la plupart des 255 niveaux pour les canaux de faible amplitude.</p>
+<table class="num">
+<tr><th>Entrée de</th><th>s<sub>a</sub> minimale</th><th>s<sub>a</sub> maximale</th></tr>
+<tr><td>conv2</td><td>0,00124</td><td>0,00791</td></tr>
+<tr><td>conv4</td><td>0,00097</td><td>0,01427</td></tr>
+<tr><td>conv6</td><td>0,00022</td><td>0,01632</td></tr>
+</table>
+
+<h3>5.3 GDN rapide</h3>
+<p>Le chemin int8 n'a pas besoin d'une racine et d'une division exactes, puisqu'il arrondit ensuite à l'entier. Pour 4 pixels à la fois :</p>
+<div class="f">e<sub>0</sub> = vrsqrte(s) ; &nbsp; e<sub>n+1</sub> = e<sub>n</sub> · (3 − s·e<sub>n</sub><sup>2</sup>) / 2 (deux fois, <code>vrsqrts</code>) ; &nbsp; a = round(x · e<sub>2</sub> · INV_S[c])</div>
+<p>L'estimation matérielle (8 bits environ) affinée par deux itérations de Newton atteint la précision du float32. La version exacte reste disponible ; le programme mesure les deux au démarrage et retient la plus rapide (sur la carte : rapide, 16,0 ms contre 31,0 ms pour la couche 1).</p>
+
+<h3>5.4 Saturation, débordements, déterminisme</h3>
+<ul>
+<li>Produits int8 bornés par 127 × 127 = 16 129 ; deux produits additionnés en int16 (32 258) ne débordent pas : c'est ce qui autorise <code>vmull_s8</code> + <code>vmlal_s8</code> avant l'accumulation int32 (7.2).</li>
+<li>Les sommes int32 d'une couche restent sous 127 × 127 × 3 200 ≈ 5,2·10<sup>7</sup>.</li>
+<li>Calcul entier : tout découpage (FPGA, CPU, tâches dans n'importe quel ordre) donne le même résultat. Les modes B, C, D et E sont comparés bit à bit à chaque exécution.</li>
+<li>La conversion (float) acc arrondit au plus proche ; la référence Python fait la même opération en float32.</li>
+</ul>
+
+<h3>5.5 Qualité de compression</h3>
+<table class="num">
+<tr><th>Variante (1 248 images de test)</th><th>bpp</th><th>PSNR (dB)</th><th>Symboles différents de l'original</th></tr>
+<tr><td>g_a d'origine (CompressAI)</td><td>0,3103</td><td>30,450</td><td>—</td></tr>
+<tr><td>Optimisé Aidge, flottant (modes A, export)</td><td>0,3103</td><td>30,450</td><td class="ok">0 / 3 833 856</td></tr>
+<tr><td>int8 final (modes B à E)</td><td>0,3110</td><td>30,434</td><td>26 724 (0,70 %)</td></tr>
+<tr><td><i>pour mémoire : int8, une échelle par couche</i></td><td><i>0,3135</i></td><td><i>30,408</i></td><td><i>42 742</i></td></tr>
+</table>
+<p>Sur la carte, 20 images du dataset : PSNR moyen 29,42 dB contre 29,44 dB pour PyTorch flottant ; 20,3 symboles différents sur 3 072 en moyenne.</p>
+
+<!-- ======================================================== 6 -->
+<h2 class="chap" id="c6">6. L'accélérateur FPGA v2</h2>
+<h3>6.1 Rôle et principe</h3>
+<p>Deux accélérateurs identiques, <code>conv2_fpga_0</code> (canaux de sortie 0 à 63 de conv2) et <code>conv2_fpga_1</code> (64 à 127). Chacun garde <b>en permanence</b> les poids int8 de ses 64 canaux (64 × 128 × 25 = 204 800 octets) dans sa BRAM ; ils sont chargés une seule fois au démarrage du programme. Une <b>tâche</b> calcule 64 canaux de sortie sur une tuile de 4 × 4 pixels, à partir des 128 canaux d'une zone d'entrée de 11 × 11 pixels (noyau 5, pas 2 : 2·4 + 3 = 11).</p>
+<figure>
+<svg width="660" height="250" viewBox="0 0 660 250" font-family="Segoe UI,Arial" font-size="9.5">
+  <defs><marker id="m2" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#555"/></marker></defs>
+  <rect x="5" y="10" width="150" height="70" rx="5" fill="#fff4e0" stroke="#d08b16"/><text x="12" y="28" font-weight="bold">DDR (mémoire partagée)</text><text x="12" y="44">param_v2.x : 3 872 mots</text><text x="12" y="58">param_v2.w : 51 200 mots</text><text x="12" y="72">result_v2 : 1 024 mots</text>
+  <rect x="200" y="10" width="455" height="230" rx="6" fill="#eef8f1" stroke="#2e9a5b"/>
+  <text x="210" y="27" font-weight="bold" fill="#1d6b40">Accélérateur v2 (un par moitié de canaux)</text>
+  <rect x="215" y="38" width="120" height="50" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="222" y="55">entrée locale</text><text x="222" y="69">xe : mots pairs</text><text x="222" y="82">xo : mots impairs</text>
+  <rect x="350" y="38" width="290" height="80" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="358" y="55" font-weight="bold">8 banques de poids × 2 moitiés (16 mémoires)</text>
+  <text x="358" y="72">banque b : canaux o = 8j + b, j = 0..7</text><text x="358" y="88">e_b : mots pairs ; o_b : mots impairs</text><text x="358" y="104">3 200 mots chacune ; total 205 Ko, chargés une fois</text>
+  <rect x="215" y="130" width="425" height="60" rx="4" fill="#fff" stroke="#2e9a5b"/><text x="222" y="148" font-weight="bold">Itération : 4 mots d'entrée × 8 canaux × 4 octets = 128 multiplications-accumulations</text>
+  <text x="222" y="165">s_b += DOT4(a0, e_b[w]) + DOT4(a1, e_b[w+1]) + DOT4(b0, o_b[w]) + DOT4(b1, o_b[w+1])</text>
+  <text x="222" y="181">16 pixels × 8 groupes × 25 positions × 8 itérations = 25 600 itérations par tâche</text>
+  <text x="215" y="210">Bambu (-O3, période visée 7 ns) : 196 857 cycles par tâche, ≈ 7,7 cycles par itération (16,6 MAC/cycle)</text>
+  <text x="215" y="226">Sur la carte : ≈ 2 ms de calcul + ≈ 1,9 ms de lecture de l'entrée en DDR (3,83 ms par tâche mesurés)</text>
+  <line x1="155" y1="40" x2="213" y2="60" stroke="#555" marker-end="url(#m2)"/>
+  <line x1="155" y1="62" x2="348" y2="78" stroke="#555" marker-end="url(#m2)"/>
+</svg>
+<figcaption>Figure 6.1 — Organisation interne d'un accélérateur v2.</figcaption>
+</figure>
+
+<h3>6.2 Interface LoCod</h3>
+<pre>struct param_v2  { int charger_poids; int x[X_MOTS]; int w[W_MOTS]; };   /* 220 292 octets */
+struct result_v2 { int acc[CA * OT * OT]; };                              /*   4 096 octets */
+void conv2_fpga_0(struct param_v2 *param, struct result_v2 *result);   /* canaux 0..63   */
+void conv2_fpga_1(struct param_v2 *param, struct result_v2 *result);   /* canaux 64..127 */</pre>
+<table>
+<tr><th>Champ</th><th>Format</th></tr>
+<tr><td><code>x</code></td><td>11 × 11 pixels, rangés pixel par pixel (ligne puis colonne), 32 mots par pixel ; le mot cw contient les canaux 4cw à 4cw+3 (octet de poids faible = canal 4cw). C'est exactement le contenu du tampon d'activations HWC du CPU : la préparation est une copie de 11 lignes de 1 408 octets.</td></tr>
+<tr><td><code>w</code></td><td>64 canaux × 25 positions × 32 mots (4 canaux d'entrée par mot), ordre [o][ky·5+kx][cw] : le tableau HWC des poids CPU, recopié tel quel.</td></tr>
+<tr><td><code>charger_poids</code></td><td>1 au premier appel (chargement des banques), 0 ensuite.</td></tr>
+<tr><td><code>acc</code></td><td>acc[o × 16 + p], o canal local (0..63), p = 4·oy + ox ; même disposition que la tuile CPU, par groupes de 16 canaux.</td></tr>
+</table>
+
+<h3>6.3 Code de l'accélérateur</h3>
+<p>Le corps est une macro (<code>CORPS_V2</code>) instanciée deux fois avec des mémoires distinctes (<code>MEMOIRES_V2(_a)</code>, <code>MEMOIRES_V2(_b)</code>), pour que chaque accélérateur ait les siennes aussi en logiciel (simulation, PC) ; les fonctions gardent une signature explicite.</p>
+<ol>
+<li><b>Copie de l'entrée</b> : 1 936 itérations lisant 2 mots en DDR et les écrivant dans <code>xe</code> / <code>xo</code>.</li>
+<li><b>Chargement des poids</b> (si <code>charger_poids</code>) : 8 groupes × 400 itérations, 16 lectures DDR chacune, réparties dans les 16 demi-banques.</li>
+<li><b>Calcul</b> : pour chaque pixel (16) et chaque groupe de 8 canaux (8), 8 accumulateurs <code>s0..s7</code> ; boucles sur ky, kx (25 positions) et sur les mots d'entrée par paires (8 itérations de 4 mots) ; écriture des 8 résultats.</li>
+</ol>
+<p>Pourquoi cette forme : Bambu n'effectue pas de pipelinage de boucle ; le débit vient donc du parallélisme interne d'une itération. Chaque mémoire BRAM ayant 2 ports, couper l'entrée et chaque banque en mots pairs et impairs permet 4 lectures par itération et par mémoire logique. Trois variantes ont été simulées au cycle près :</p>
+<table class="num">
+<tr><th>Variante (64 canaux × 16 pixels)</th><th>MAC / itération</th><th>Cycles de calcul</th><th>Cycles / itération</th></tr>
+<tr><td>1 mot d'entrée par itération</td><td>32</td><td>537 401</td><td>5,2</td></tr>
+<tr><td>2 mots (mémoires à 2 ports)</td><td>64</td><td>332 601</td><td>6,5</td></tr>
+<tr><td><b>4 mots (pairs / impairs) — retenue</b></td><td><b>128</b></td><td><b>196 857</b></td><td><b>7,7</b></td></tr>
+<tr><td><i>ancien accélérateur, 16 canaux</i></td><td><i>20</i></td><td><i>≈ 250 000</i></td><td>—</td></tr>
+</table>
+
+<h3>6.4 Ressources et timing</h3>
+<table class="num">
+<tr><th>Ressource (circuit complet)</th><th>Utilisé</th><th>Disponible</th><th>%</th></tr>
+<tr><td>LUT</td><td>25 582</td><td>53 200</td><td>48,1</td></tr>
+<tr><td>BRAM 36 Kb</td><td>136</td><td>140</td><td>97,1</td></tr>
+<tr><td>DSP</td><td>6</td><td>220</td><td>2,7</td></tr>
+<tr><td>Marge du pire chemin (WNS) à 100 MHz</td><td colspan="3">+0,167 ns</td></tr>
+</table>
+<p>La BRAM est presque pleine : chaque demi-banque de 3 200 mots occupe plusieurs blocs (la profondeur d'un bloc est 512 ou 1 024 mots selon la largeur), soit 32 demi-banques et 4 tampons d'entrée pour les deux accélérateurs. Les multiplications 8 bits sont réalisées en LUT par Bambu (peu de DSP).</p>
+<p><b>Fréquence.</b> Un essai à 150 MHz (période Bambu visée 4,5 ns) a échoué : WNS −1,631 ns. Le chemin critique va du séquenceur de l'accélérateur à l'adresse d'une BRAM : 7,668 ns dont 81 % de routage (8 niveaux de LUT). Avec la BRAM pleine, les mémoires sont dispersées sur la puce ; seuls la réduction des poids résidents ou un placement manuel pourraient le résoudre. 111 MHz passerait probablement, pour un gain d'environ 10 % sur la seule partie calcul.</p>
+
+<h3>6.5 Coût mesuré d'une tâche</h3>
+<table class="num">
+<tr><th>Mesure sur la carte</th><th>Valeur</th></tr>
+<tr><td>Chargement des poids des 2 accélérateurs (une fois)</td><td>34,1 ms</td></tr>
+<tr><td>1 accélérateur seul, une tâche</td><td>3,83 ms</td></tr>
+<tr><td>2 accélérateurs ensemble, 2 tâches</td><td>4,49 ms</td></tr>
+<tr><td>conv2 complet sur FPGA seul (32 tâches)</td><td>70 ms</td></tr>
+<tr><td>Préparation et copie des entrées par le CPU (mode C, toute l'image)</td><td>1,5 ms</td></tr>
+</table>
+<p>Calcul : 196 857 cycles ≈ 1,97 ms. Le reste (≈ 1,9 ms) est la lecture des 3 872 mots d'entrée, soit ≈ 480 ns par mot : l'interface générée par Bambu fait un accès 32 bits à la fois à travers l'interconnexion vers HP0. Les deux accélérateurs se gênent peu (4,49 ms au lieu de 3,83 pour deux tâches).</p>
+
+<h3>6.6 Pourquoi cette conception</h3>
+<table>
+<tr><th>Constat (mesures de l'ancien accélérateur)</th><th>Décision</th></tr>
+<tr><td>4 accélérateurs de 16 canaux : 6,95 ms pour 4 tuiles, contre 4,24 ms pour une seule ; les lectures DDR passaient l'une après l'autre.</td><td>2 accélérateurs de 64 canaux : chaque entrée lue sert 4 fois plus.</td></tr>
+<tr><td>Poids relus (12 800 mots, ≈ 5,6 ms) à chaque changement de groupe ; ≈ 110 ms de poids par image en mode C.</td><td>Poids de conv2 résidents, chargés une fois.</td></tr>
+<tr><td>20 MAC par itération, octets lus un à un.</td><td>4 canaux par mot, mémoires coupées en pairs / impairs : 128 MAC par itération.</td></tr>
+<tr><td>BRAM limitée à 140 blocs.</td><td>Seul conv2 (70 % du calcul) est résident ; conv4 et conv6 restent sur le CPU.</td></tr>
+</table>
+<p>Débit du FPGA en tuiles de 16 canaux : 0,58 tuile/ms (ancien) → 1,78 tuile/ms (v2).</p>
+
+<!-- ======================================================== 7 -->
+<h2 class="chap" id="c7">7. Le programme CPU (ga_locod_core.c)</h2>
+<h3>7.1 Organisation du fichier</h3>
+<table>
+<tr><th>Partie</th><th>Contenu</th></tr>
+<tr><td>En-tête, constantes</td><td><code>CIN</code> = 128, <code>TO</code> = 16 (canaux par tuile CPU), <code>OT</code> = 4, <code>IT</code> = 11, constantes de l'accélérateur (<code>CW</code>, <code>CH</code>, <code>X_MOTS</code>, <code>CA</code>, <code>NBQ</code>, <code>NG</code>, <code>BH_MOTS</code>, <code>W_MOTS</code>, <code>NB_ACC</code> = 2)</td></tr>
+<tr><td>Partie FPGA</td><td>structures, mémoires et les deux fonctions accélérées ; seule partie vue par Bambu (le reste est sous <code>#ifndef LOCOD_FPGA</code>)</td></tr>
+<tr><td>Emplacements remplis par le générateur</td><td><code>/*@@NOYAUX@@*/</code> (noyaux_ga.h de l'export), <code>/*@@IMAGE@@*/</code> (lecture PNG / PPM / .bin), <code>/*@@DONNEES@@*/</code> (poids, échelles, image de test, références)</td></tr>
+<tr><td>Partie CPU</td><td>tuile int8, conv0 entier, répartition, pilotage FPGA, GDN + quantification, codeurs A et int8, mode flux, chargement des poids, <code>main</code></td></tr>
+</table>
+<div class="box warn"><b>Règles LoCod respectées.</b> Le texte <code>FPGA(</code> apparaît exactement deux fois (le générateur le vérifie) ; <code>init_locod(2)</code> est écrit en dur ; les fonctions accélérées ont des structures sans pointeur et des tableaux de taille fixe.</div>
+
+<h3>7.2 tuile_cpu : produit matriciel int8 au format HWC</h3>
+<p>Une tuile CPU = 16 canaux de sortie × 4 × 4 pixels, sur 128 canaux d'entrée, soit 819 200 MAC. Avec les activations et les poids au format HWC, le produit scalaire d'un pixel de sortie et d'un canal se décompose en 25 positions × 128 octets contigus de l'entrée et des poids.</p>
+<ul>
+<li>Micro-bloc : <b>4 canaux × 2 pixels</b> = 8 accumulateurs int32 × 4 voies (8 registres Q).</li>
+<li>Pour chaque position k (table <code>off[25]</code> précalculée) et chaque tranche de 16 canaux : 2 chargements d'entrée (pixels p et p+1), 4 chargements de poids, puis pour chaque couple (canal, pixel) : <code>vmull_s8</code> (8 produits int8 → int16), <code>vmlal_s8</code> (8 de plus dans les mêmes voies, sans débordement), <code>vpadalq_s16</code> (somme par paires dans l'accumulateur int32).</li>
+<li>24 opérations pour 128 MAC (≈ 5,3 MAC par opération, contre 1,15 avec l'approche par vecteurs int16 précédente).</li>
+<li>Réduction finale de chaque accumulateur (4 voies) par <code>vadd</code> + <code>vpadd</code>.</li>
+</ul>
+<p>Mesure sur la carte : 2,66 ms par tâche de 64 canaux et par fil, soit 0,665 ms par tuile (≈ 1,23 G MAC/s par cœur).</p>
+
+<h3>7.3 conv0_int16</h3>
+<ul>
+<li>Entrée : pixels convertis en int16 dans un tampon bordé de 3 × 68 × 68.</li>
+<li>Bloc : 4 canaux × 8 pixels de sortie dont les accumulateurs int32 restent en registres pendant les 75 termes (3 canaux × 25 positions) : aucune relecture des sorties.</li>
+<li>Pour une ligne d'entrée : <code>vld2q_s16</code> sépare pixels pairs et impairs (pas de 2) ; les 5 colonnes du noyau prennent leurs poids dans les voies de vecteurs int16 (<code>vmlal_lane_s16</code>), la 5<sup>e</sup> par un chargement décalé d'un élément.</li>
+<li>Conversion finale en float : <code>vcvtq_f32_s32</code>, multiplication par S0C, addition du biais, séparées.</li>
+<li>Mesure : 5,1 à 5,3 ms (2 fils), contre 23 ms pour la version flottante.</li>
+</ul>
+
+<h3>7.4 GDN et quantification</h3>
+<h4>Version rapide (<code>gdn_quant_rapide</code>)</h4>
+<ol>
+<li>Bords du tampon HWC mis à zéro (<code>memset</code>), pixels répartis entre les fils par blocs de 16 (<code>GQ_BLOC</code>).</li>
+<li>Copie du bloc : pour chaque canal, les 16 valeurs dans <code>xb</code> et leurs carrés dans <code>x2</code> (tampons par fil, alignés sur 16 octets, 8 Ko chacun). Les canaux sont distants de 4 Ko en mémoire et se chassaient du cache L1 ; recopiés côte à côte, x et x² tiennent ensemble dans le cache.</li>
+<li>Pour chaque canal c : 4 accumulateurs nommés (gardés en registres), parcours CSR de la ligne c (<code>vld1q_dup_f32</code> du coefficient, 4 chargements alignés, 4 <code>vmlaq_f32</code>).</li>
+<li>1/√ par <code>vrsqrte</code> + 2 <code>vrsqrts</code>, multiplication par x et INV_S, arrondi, saturation, conversion en int8 par <code>vmovn</code>, rangement dans <code>qb[16][128]</code> — sans aucun transfert d'un registre NEON vers un registre ordinaire, qui bloque le Cortex-A9 une vingtaine de cycles.</li>
+<li>Recopie des 16 pixels (128 octets chacun) dans le tampon HWC bordé.</li>
+</ol>
+<h4>Version exacte (<code>gdn_quant_exact</code>)</h4>
+<p><code>gdn_f32</code> (racine et division exactes) dans un tampon temporaire, puis quantification scalaire au format HWC.</p>
+<h4>Choix automatique (<code>choisir_gdn_quant</code>)</h4>
+<p>Au démarrage, sur des données de synthèse de la taille de la couche 1, chaque version est exécutée 3 fois ; la plus rapide est retenue pour toute l'exécution (donc identique pour B, C, D et E). Sur la carte : version rapide.</p>
+
+<h3>7.5 Répartition des tâches</h3>
+<p>Une couche est découpée en tâches rangées dans des listes (structure <code>couche_t</code>) :</p>
+<table>
+<tr><th>Couche</th><th>Listes</th><th>Tâches par liste</th><th>Une tâche</th></tr>
+<tr><td>conv2 avec FPGA</td><td>2 (une par accélérateur)</td><td>16 (tuiles spatiales)</td><td>64 canaux × 4×4 pixels (4 tuiles CPU)</td></tr>
+<tr><td>conv2 sans FPGA, conv4, conv6</td><td>1</td><td>(canaux / 16) × tuiles spatiales</td><td>16 canaux × 4×4 pixels</td></tr>
+</table>
+<ul>
+<li><b>FPGA</b> : l'accélérateur a prend la tâche du <b>début</b> de sa liste (<code>prendre_debut</code>).</li>
+<li><b>CPU</b> : chaque fil de calcul prend la tâche de la <b>fin</b> de la liste la plus longue (<code>prendre_fin</code>).</li>
+<li><b>Règle adaptative</b> (mode D) : le FPGA refuse une tâche si (reste − 1) · d<sub>CPU</sub> / n<sub>fils</sub> &lt; d<sub>FPGA</sub>, c'est-à-dire si les fils CPU finiraient le reste avant lui. d<sub>CPU</sub> et d<sub>FPGA</sub> sont des moyennes glissantes (0,8 / 0,2) des durées mesurées, ramenées à une tâche de 64 canaux.</li>
+<li><b>Priorités</b> : en mode D, les fils de calcul s'abaissent à <code>nice 10</code> ; le fil qui pilote le FPGA reprend un cœur dès qu'un accélérateur a fini.</li>
+<li>Un verrou par couche protège les indices de début et de fin.</li>
+</ul>
+
+<h3>7.6 Pilotage du FPGA</h3>
+<ul>
+<li><b><code>lancer_fpga(L, a, t)</code></b> : recopie de 11 lignes HWC dans <code>P[a].x</code>, puis, sur la carte, écriture directe dans la zone partagée de l'accélérateur (<code>accel_memory[a].mem_ptr</code>, table interne de <code>locod.c</code>) de la seule entrée (15,5 Ko) et de <code>charger_poids</code> = 0, et <code>start_accelerator(a)</code>. En simulation et sur PC, l'appel standard (<code>cp_param_and_result_to_accel_memory</code>) ou un appel direct de la fonction.</li>
+<li><b><code>attendre_fpga(a)</code></b> : sommeil jusqu'à t<sub>lancement</sub> + 0,85 · d<sub>FPGA</sub>, puis <code>wait_accelerator</code>, qui interroge le registre d'état et recopie le résultat (4 Ko). La scrutation seule (<code>usleep(1)</code> en boucle) occupait un cœur entier pour un fil temps réel.</li>
+<li><b><code>ranger_fpga</code></b> : conversion des 4 groupes de 16 canaux du résultat en flottants (z = acc · s<sub>w</sub> + b) à leur place dans la sortie.</li>
+</ul>
+
+<h3>7.7 Enchaînement d'une image (encoder_int8)</h3>
+<pre>conv0_int16(PX, z0)                                   conv0 en entiers
+gdn_quant(z0, 32, 0, h1)                             GDN 1 + quantification -> HWC
+conv_int8(h1, 32, W2H, 128, 128, ..., mode, fpga=1)  conv2 (FPGA selon le mode)
+gdn_quant(z2, 16, 1, h3)
+conv_int8(h3, 16, W4H, 128, 128, ..., mode, fpga=0)  conv4 sur le CPU
+gdn_quant(z4,  8, 2, h5)
+conv_int8(h5,  8, W6H,  53,  64, ..., mode, fpga=0)  conv6 -> y (53x4x4)</pre>
+<p><code>encoder_float</code> (mode A) enchaîne <code>conv_f32</code> et <code>gdn_f32</code> avec les poids flottants : c'est exactement l'export Acetone.</p>
+
+<h3>7.8 Déroulement de main et lecture de la sortie</h3>
+<ol>
+<li>Poids CPU réordonnés en HWC (<code>vers_hwc</code>), choix de la version du GDN.</li>
+<li>Lecture de l'image (ou image de test intégrée), conversion en pixels entiers.</li>
+<li>Mode A, puis mode B.</li>
+<li><code>charger_poids_fpga()</code> : <code>init_locod(2)</code>, deux appels <code>FPGA(...)</code> avec <code>charger_poids</code> = 1 (réservation de la mémoire partagée et chargement des banques), attente.</li>
+<li>Modes C, D, puis E (16 fois la même image, comparée à D).</li>
+<li>Diagnostic, vérifications, écriture de <code>latents.bin</code> (sortie du mode D).</li>
+</ol>
+<table>
+<tr><th>Ligne de diagnostic</th><th>Signification</th></tr>
+<tr><td><code>coeurs en ligne</code></td><td>nombre de cœurs vus par Linux et nombre de fils utilisés</td></tr>
+<tr><td><code>A sur 1 fil | B sur 1 fil</code></td><td>passage à l'échelle des 2 cœurs</td></tr>
+<tr><td><code>conv2/conv4/conv6 : B | C | D</code></td><td>temps de chaque convolution int8 dans chaque mode</td></tr>
+<tr><td><code>C : preparation ... attente du FPGA</code></td><td>part du CPU et part du FPGA dans le mode C</td></tr>
+<tr><td><code>B : conv0, GDN + quantification</code></td><td>détail de la partie flottante, et GDN exact du mode A</td></tr>
+<tr><td><code>GDN rapide (B, fil 0, 3 couches)</code></td><td>copie et carrés / sommes creuses + 1/√ + quantification / rangement HWC</td></tr>
+<tr><td><code>GDN + quantification, couche 1</code></td><td>résultat du choix automatique</td></tr>
+<tr><td><code>duree d'une tache de 64 canaux</code></td><td>débit du CPU (par fil) et du FPGA (par accélérateur)</td></tr>
+<tr><td><code>chargement des poids</code>, <code>banc FPGA</code></td><td>coût du chargement initial ; tâche seule contre 2 tâches simultanées</td></tr>
+<tr><td><code>int8 : B, C et D identiques</code>, <code>E : resultats identiques</code></td><td>contrôles bit à bit</td></tr>
+<tr><td><code>A / Python</code>, <code>D / Python</code></td><td>contrôles contre les références du générateur (image de test seulement)</td></tr>
+</table>
+
+<!-- ======================================================== 8 -->
+<h2 class="chap" id="c8">8. Le mode flux et le partage réglable</h2>
+<h3>8.1 Principe</h3>
+<p>Pour une seule image, le FPGA ne travaille que pendant conv2 (≈ 30 ms sur 65). Pour une série d'images (cas réel : une grande image découpée en tuiles 64 × 64), il peut calculer conv2 de l'image suivante pendant que le CPU termine la précédente.</p>
+<figure>
+<svg width="660" height="150" viewBox="0 0 660 150" font-family="Segoe UI,Arial" font-size="9.5">
+  <text x="5" y="40" font-weight="bold">CPU</text><text x="5" y="100" font-weight="bold">FPGA</text>
+  <rect x="45" y="25" width="70" height="24" fill="#e3edf8" stroke="#2a5d8f"/><text x="50" y="41">conv0+GDN n+1</text>
+  <rect x="115" y="25" width="45" height="24" fill="#cfe0f3" stroke="#2a5d8f"/><text x="118" y="41">aide n</text>
+  <rect x="160" y="25" width="80" height="24" fill="#e3edf8" stroke="#2a5d8f"/><text x="165" y="41">GDN/conv4/6 n</text>
+  <rect x="240" y="25" width="70" height="24" fill="#e3edf8" stroke="#2a5d8f"/><text x="245" y="41">conv0+GDN n+2</text>
+  <rect x="310" y="25" width="45" height="24" fill="#cfe0f3" stroke="#2a5d8f"/><text x="313" y="41">aide n+1</text>
+  <rect x="355" y="25" width="80" height="24" fill="#e3edf8" stroke="#2a5d8f"/><text x="360" y="41">GDN/conv4/6 n+1</text>
+  <rect x="45" y="85" width="115" height="24" fill="#edf8f1" stroke="#2e9a5b"/><text x="50" y="101">conv2 de l'image n</text>
+  <rect x="160" y="85" width="195" height="24" fill="#edf8f1" stroke="#2e9a5b"/><text x="165" y="101">conv2 de l'image n+1</text>
+  <rect x="355" y="85" width="195" height="24" fill="#edf8f1" stroke="#2e9a5b"/><text x="360" y="101">conv2 de l'image n+2</text>
+  <text x="45" y="135" fill="#555">« aide n » : les 2 fils CPU prennent par la fin les tâches de conv2 de l'image n qui restent, puis attendent les tâches FPGA en cours.</text>
+</svg>
+<figcaption>Figure 8.1 — Recouvrement des étapes en mode flux (proportions indicatives).</figcaption>
+</figure>
+
+<h3>8.2 Mise en œuvre</h3>
+<ul>
+<li><b>Double tampon</b> : activations <code>h1[2]</code> et sorties <code>z2[2]</code> indexées par la parité de l'image ; deux travaux (<code>job_t</code>), chacun avec sa <code>couche_t</code> de conv2 (2 listes × 16 tâches) et un compteur de tâches terminées.</li>
+<li><b>Fil FPGA</b> (<code>fil_fpga_flux</code>) : pour chaque accélérateur libre, prend la tâche du début de la liste de l'image publiée la plus ancienne (<code>choisir_job</code>), la lance, attend, range le résultat, signale la fin (<code>tache_finie</code>). S'il n'y a rien à faire, il attend sur une variable de condition.</li>
+<li><b>Fil principal</b>, pour l'image n : conv0 + GDN de l'image n+1 ; lancement de 2 fils d'aide (<code>aide_cpu_flux</code>) sur conv2 de l'image n ; attente de la fin des 32 tâches ; publication de l'image n+1 ; GDN, conv4, GDN, conv6 de l'image n.</li>
+<li><b>Priorité</b> : le fil FPGA est créé en <code>SCHED_FIFO</code> (priorité 10) si les droits le permettent (root sur la carte), sinon en priorité normale. L'attente programmée (7.6) évite qu'il consomme un cœur.</li>
+<li><b>Entrées</b> : 16 copies de l'image courante (mode E, comparé bit à bit au mode D), ou une liste de fichiers (<code>--flux</code>, latents écrits à la suite dans <code>latents_flux.bin</code>).</li>
+</ul>
+
+<h3>8.3 Partage réglable : PART_CPU</h3>
+<p>La variable d'environnement <code>PART_CPU</code> (fraction de 0 à 1) réserve au CPU cette part des tâches de conv2 de chaque image : le FPGA ne prend une tâche que s'il en reste plus que la réserve dans sa liste (réserve = arrondi(PART_CPU × 16) par liste). Sans la variable, la répartition est entièrement dynamique.</p>
+<pre>./locod-cpu --flux img1.png img2.png img3.png          # repartition dynamique
+PART_CPU=0.33 ./locod-cpu --flux img*.png               # un tiers de conv2 pour le CPU</pre>
+
+<h3>8.4 État des mesures</h3>
+<table class="num">
+<tr><th>Mesure sur la carte</th><th>Temps par image</th><th>Tuiles conv2 CPU / FPGA</th></tr>
+<tr><td>Mode D (une image)</td><td>65,2 ms</td><td>120 / 44</td></tr>
+<tr><td>Mode E, première version (16 images)</td><td>70,1 ms</td><td>160 / 1 888</td></tr>
+<tr><td><code>--flux</code>, première version (20 images, 3 passages)</td><td>77,5 à 77,7 ms</td><td>≈ 100 / 2 460</td></tr>
+<tr><td>Version avec attente programmée et <code>PART_CPU</code></td><td colspan="2">non mesurée ; estimation 48 à 55 ms</td></tr>
+</table>
+<p>Dans la première version, le fil FPGA temps réel interrogeait l'accélérateur en boucle avec <code>usleep(1)</code> ; pour un fil temps réel, Linux n'applique pas de regroupement des réveils (pas de « timer slack ») : il se réveillait des dizaines de milliers de fois par seconde et occupait un cœur. Les étapes CPU prenaient ≈ 65 ms au lieu de 37 et le FPGA avait déjà pris presque toutes les tâches quand le CPU arrivait à conv2. L'attente programmée corrige la cause ; <code>PART_CPU</code> permet de forcer un partage si nécessaire.</p>
+
+<!-- ======================================================== 9 -->
+<h2 class="chap" id="c9">9. Le générateur gen_ga_locod.py</h2>
+<p>Environnement : WSL, <code>venv_compressai</code> (PyTorch, CompressAI). Durée : quelques minutes (calibration et évaluation sur 1 248 images).</p>
+<ol>
+<li><b>Lecture des poids dans l'export Acetone</b> (fichiers de paramètres, valeurs hexadécimales exactes) ; reconstruction d'un modèle PyTorch équivalent, vérifié contre la sortie de référence de l'export (écart 1,2·10<sup>−5</sup>).</li>
+<li><b>Calibration</b> : 1 000 images d'apprentissage tirées avec une graine fixe ; centile 99,99 par canal → <code>S_ACT</code>, <code>INV_S</code>.</li>
+<li><b>Quantification</b> : poids compensés et int8 par canal de sortie (<code>W2Q</code>, <code>W4Q</code>, <code>W6Q</code> complété à 64 canaux, échelles <code>SC2</code>, <code>SC4</code>, <code>SC6</code>) ; conv0 en int16 (<code>W0Q16</code>, <code>S0C</code>).</li>
+<li><b>Évaluation</b> sur DataSet/test avec le modèle d'entropie et le décodeur g_s de CompressAI : g_a d'origine, optimisé flottant, optimisé int8 → <code>quantif_resultats.json</code>.</li>
+<li><b>Assemblage</b> de <code>ga_locod.c</code> : <code>ga_locod_core.c</code> + <code>noyaux_ga.h</code> de l'export + <code>lecture_image.c</code> + données.</li>
+<li><b>Contrôle</b> : le texte <code>FPGA(</code> doit apparaître exactement 2 fois.</li>
+</ol>
+<table>
+<tr><th>Données générées</th><th>Taille</th><th>Usage</th></tr>
+<tr><td><code>W0</code>, <code>B0</code>, <code>W2F</code>, <code>W4F</code>, <code>W6F</code>, <code>B2/B4/B6</code></td><td>float</td><td>mode A</td></tr>
+<tr><td><code>W0Q16</code>, <code>S0C</code></td><td>9 600 int16, 128 float</td><td>conv0 entier</td></tr>
+<tr><td><code>W2Q</code>, <code>W4Q</code>, <code>W6Q</code></td><td>409 600 + 409 600 + 204 800 int8</td><td>FPGA (format [o][ci][25]) ; réordonnés en HWC au démarrage pour le CPU</td></tr>
+<tr><td><code>SC2/SC4/SC6</code>, <code>INV_S</code></td><td>float</td><td>déquantification, quantification</td></tr>
+<tr><td><code>GDN_ROW/COL/VAL/BETA</code> × 3</td><td>15 077 coefficients</td><td>GDN creux</td></tr>
+<tr><td><code>MEDIANES</code>, <code>IMG_TEST</code>, <code>Y_FLOAT_REF</code>, <code>Y_INT8_REF</code></td><td>—</td><td>contrôles</td></tr>
+</table>
+
+<!-- ======================================================== 10 -->
+<h2 class="chap" id="c10">10. Construction, déploiement et utilisation</h2>
+<h3>10.1 Régénérer l'ensemble</h3>
+<pre># 1. Export Acetone (Windows, PowerShell)
+cd D:\aidge_project\export_aidge\bmshj2018-factorized
+..\..\py_env_aidge\Scripts\python.exe optim_export_acetone.py
+
+# 2. Programme LoCod (Ubuntu)
+cd /mnt/d/aidge_project/locod_sandbox/aidge_locod_optim
+. ~/aidge_project/venv_compressai/bin/activate
+python3 gen_ga_locod.py
+
+# 3. Essai sur PC sans LoCod
+gcc -DSANS_LOCOD -O2 -pthread ga_locod.c -lm -o pc && ./pc
+
+# 4. Circuit et programme pour la carte (environ 11 minutes)
+rsync -a /mnt/d/aidge_project/locod_sandbox/aidge_locod_optim/ ~/aidge_project/locod_sandbox/aidge_locod_optim/
+cd ~/aidge_project/locod_sandbox
+BAMBU_OPTIM="-O3 --clock-period=7" ./run_board.sh pynqz2 aidge_locod_optim/ga_locod.c</pre>
+<p>Si seule la partie CPU change, le circuit reste valable : il suffit de recompiler <code>locod-cpu</code> avec le SDK (options identiques à <code>locod.sh</code> : <code>-O2 -DTARGET_pynqz2</code>, édition de liens avec <code>locod.c</code>).</p>
+<h3>10.2 Sur la carte</h3>
+<pre>fpgautil -b fpga.bin                     # circuit v2 (une fois apres demarrage)
+chmod +x locod-cpu
+./locod-cpu                              # image de test integree, controles complets
+./locod-cpu image.png latents.bin        # une image 64x64 (PNG, PPM P6 ou .bin)
+./locod-cpu --flux a.png b.png c.png     # serie d'images -> latents_flux.bin
+PART_CPU=0.3 ./locod-cpu --flux *.png    # partage force</pre>
+<p>Le programme et le circuit forment un couple : le <code>locod-cpu</code> v2 n'est compatible qu'avec le <code>fpga.bin</code> v2 (2 accélérateurs). Les noms de fichiers sont libres ; l'extension des images d'entrée détermine leur format.</p>
+
+<!-- ======================================================== 11 -->
+<h2 class="chap" id="c11">11. Vérifications</h2>
+<table>
+<tr><th>Contrôle</th><th>Où</th><th>Résultat</th></tr>
+<tr><td>Graphe optimisé / origine (backend CPU Aidge)</td><td>optim_export_acetone.py</td><td>écart 7,6·10<sup>−6</sup> sur les canaux actifs</td></tr>
+<tr><td>Export C / Aidge</td><td>main.c de l'export ; PC et ARM</td><td class="ok">écart 0</td></tr>
+<tr><td>Symboles transmis, flottant</td><td>gen_ga_locod.py, 1 248 images</td><td class="ok">0 / 3 833 856 différents</td></tr>
+<tr><td>B = C = D = E (int8)</td><td>programme, à chaque exécution</td><td class="ok">identiques bit à bit (PC, simulation, QEMU, carte)</td></tr>
+<tr><td>Mode A / référence Python flottante</td><td>image de test intégrée</td><td class="ok">0 symbole différent</td></tr>
+<tr><td>Mode D / référence Python int8</td><td>image de test intégrée</td><td class="ok">écart 0 (tolérance de 2 symboles prévue pour le GDN rapide)</td></tr>
+<tr><td>Accélérateur v2 / tuiles CPU</td><td>simulation LoCod, PC</td><td class="ok">identiques</td></tr>
+<tr><td>Circuit</td><td>Vivado</td><td class="ok">timing +0,167 ns, synchro de fpga.bin 66 55 99 AA</td></tr>
+<tr><td>Qualité sur la carte</td><td>scripts de l'équipe, 20 images</td><td>29,42 dB contre 29,44 dB (PyTorch)</td></tr>
+</table>
+<p>Outils de vérification : compilation PC sans LoCod (<code>-DSANS_LOCOD</code>), simulation LoCod (<code>sim/locod_sim.c</code>), binaire ARM du SDK exécuté sous QEMU avec la copie du système de la carte, simulation au cycle près Bambu + Verilator (<code>cycles_v2/mesure_v2.sh</code>), lecture de l'assembleur ARM généré (<code>-S</code>) pour les boucles critiques.</p>
+
+<!-- ======================================================== 12 -->
+<h2 class="chap" id="c12">12. Performances mesurées et modèle de temps</h2>
+<h3>12.1 Mesures finales sur la carte</h3>
+<table class="num">
+<tr><th>Mode</th><th>Temps par image</th></tr>
+<tr><td>A — flottant (2 fils)</td><td>294 ms (565 ms sur 1 fil)</td></tr>
+<tr><td>B — int8, CPU seul</td><td>71,9 ms</td></tr>
+<tr><td>C — int8, conv2 sur FPGA seul</td><td>101,2 ms</td></tr>
+<tr><td><b>D — int8, CPU + FPGA</b></td><td><b>65,1 ms</b></td></tr>
+</table>
+<h3>12.2 Où passe le temps (mode B, dernières mesures détaillées)</h3>
+<table class="num">
+<tr><th>Étape</th><th>Temps</th><th>Débit</th></tr>
+<tr><td>conv0 (entiers)</td><td>5,3 ms</td><td>1,85 G MAC/s</td></tr>
+<tr><td>GDN + quantification (3 couches)</td><td>≈ 15 ms</td><td>calcul flottant creux + 1/√</td></tr>
+<tr><td>conv2</td><td>39,8 ms</td><td>2,6 G MAC/s (2 cœurs)</td></tr>
+<tr><td>conv4</td><td>10 à 15 ms</td><td>—</td></tr>
+<tr><td>conv6</td><td>1,5 ms</td><td>—</td></tr>
+</table>
+<h3>12.3 Modèle de temps</h3>
+<p>Débits mesurés pour conv2, en tâches de 64 canaux : CPU r<sub>C</sub> = 2 / 2,66 ≈ 0,75 tâche/ms (2 fils) ; FPGA r<sub>F</sub> = 2 / 4,49 ≈ 0,45 tâche/ms (2 accélérateurs). conv2 comporte 32 tâches.</p>
+<div class="f">T<sub>conv2</sub>(D) ≈ 32 / (r<sub>C</sub> + r<sub>F</sub>) ≈ 27 ms &nbsp;(mesuré ≈ 30 à 32 ms)</div>
+<div class="f">T<sub>D</sub> ≈ T<sub>conv0+GDN</sub> (≈ 20) + T<sub>conv2</sub> (≈ 30) + T<sub>conv4+conv6</sub> (≈ 13) ≈ 63 à 65 ms</div>
+<p>En flux, avec T<sub>autre</sub> ≈ 37 ms de travail CPU hors conv2 par image et le FPGA occupé en permanence :</p>
+<div class="f">T<sub>flux</sub> ≈ (32 + r<sub>C</sub> · T<sub>autre</sub>) / (r<sub>C</sub> + r<sub>F</sub>) ≈ 49 ms par image</div>
+<p>Part du FPGA attendue : r<sub>F</sub> · T<sub>flux</sub> ≈ 22 tâches sur 32. Plancher d'un modèle à 150 M MAC sur cette plateforme avec ces débits : ≈ 40 ms.</p>
+
+<!-- ======================================================== 13 -->
+<h2 class="chap" id="c13">13. Limites et pistes d'amélioration</h2>
+<h3>13.1 Limites connues</h3>
+<ul>
+<li>La version finale du mode flux (attente programmée, <code>PART_CPU</code>) n'a pas encore été mesurée sur la carte.</li>
+<li>Le FPGA lit la DDR un mot de 32 bits à la fois (interface Bambu de LoCod) : ≈ 1,9 ms de lecture pour 2 ms de calcul par tâche.</li>
+<li>BRAM à 97 % : impossible d'ajouter les poids de conv4, et la fréquence est bloquée à 100 MHz par le routage.</li>
+<li>Le GDN reste en flottant sur le CPU (≈ 15 ms).</li>
+<li>Le codage entropique n'est pas intégré au programme LoCod (l'équipe dispose d'un codeur rANS dans son propre banc).</li>
+<li>Le code suppose 128 canaux (constante <code>CIN</code>, tailles de tampons, accélérateur) et des images 64 × 64.</li>
+<li>Les options de compilation du programme CPU sont imposées par LoCod ; <code>NB_THREADS</code> et <code>NB_TRAVAILLEURS</code> se règlent dans le source.</li>
+</ul>
+<h3>13.2 Pistes, de la plus rentable à la plus coûteuse</h3>
+<table>
+<tr><th>Piste</th><th>Principe</th><th>Gain attendu</th><th>Effort</th></tr>
+<tr><td>Mesurer le flux corrigé, régler <code>PART_CPU</code></td><td>3 passages : dynamique, 0,25, 0,33</td><td>≈ 50 ms / image</td><td>faible</td></tr>
+<tr><td>Fils de calcul permanents</td><td>éviter ≈ 10 créations de fils par image</td><td>1 à 3 ms</td><td>faible</td></tr>
+<tr><td>Intégrer le codeur rANS</td><td>chaîne complète image → octets à bord</td><td>preuve de compression mesurée</td><td>moyen</td></tr>
+<tr><td>GDN en entiers ou approché</td><td>réduire les ≈ 15 ms flottants</td><td>5 à 10 ms</td><td>moyen</td></tr>
+<tr><td>Modèle ré-entraîné à 64 canaux</td><td>MAC ÷ 4 ; poids de conv2/4/6 (≈ 260 Ko) tous résidents dans le FPGA</td><td>≈ 10 à 15 ms / image</td><td>élevé</td></tr>
+<tr><td>Affinage tenant compte de l'int8</td><td>simulation de la quantification pendant l'entraînement</td><td>réduit les 0,7 % de symboles modifiés</td><td>moyen</td></tr>
+<tr><td>Lecture DDR 64 bits / en rafales</td><td>modifier l'enveloppe matérielle de LoCod</td><td>FPGA ≈ 2 fois plus rapide</td><td>élevé</td></tr>
+<tr><td>Accélérateur à DSP (réseau systolique)</td><td>hors interface LoCod / Bambu</td><td>10 à 30 G MAC/s</td><td>très élevé, hors outils imposés</td></tr>
+</table>
+<h3>13.3 Ré-entraînement à 64 canaux : démarche</h3>
+<ol>
+<li>Modèle <code>FactorizedPrior(N=64, M=96 ou 128)</code> ; perte L = R + λ · 255² · MSE avec λ = 0,0067 (celui de la qualité 3), ajusté pour comparer à débit égal.</li>
+<li>Initialisation par élagage du modèle à 128 canaux (64 canaux les plus importants par couche), éventuellement complétée par une distillation (le modèle à 128 canaux sert de référence pour les latents et les reconstructions).</li>
+<li>DataSet/train (9 633 images) avec retournements et rotations de 90° ; Adam 10<sup>−4</sup> puis 10<sup>−5</sup>, optimiseur auxiliaire pour les quantiles du modèle d'entropie ; lots de 32 à 64.</li>
+<li>Évaluation bpp / PSNR sur DataSet/test, comparée à 0,3103 bpp / 30,45 dB.</li>
+<li>Reprise de la chaîne : export ONNX, optim_export_acetone.py (inchangé), générateur et programme LoCod paramétrés pour 64 canaux, nouvel accélérateur avec les trois convolutions résidentes.</li>
+</ol>
+
+<!-- ======================================================== ANNEXES -->
+<h2 class="chap" id="aA">Annexe A — Formats de données et coordonnées</h2>
+<table>
+<tr><th>Donnée</th><th>Format</th><th>Taille</th></tr>
+<tr><td>Image d'entrée</td><td>pixels 0..255, [3][64][64] ; flottant = p / 255</td><td>12 288 octets</td></tr>
+<tr><td>z0, z2, z4 (sorties de convolution)</td><td>float [C][H][W]</td><td>512 Ko, 128 Ko, 32 Ko</td></tr>
+<tr><td>h1, h3, h5 (activations int8)</td><td>HWC bordé de 2 : [(H+4)][(W+4)][128]</td><td>165 888, 51 200, 18 432 octets</td></tr>
+<tr><td>Poids FPGA (<code>W2Q</code>…)</td><td>int8 [o][ci][25]</td><td>3 200 octets par canal de sortie</td></tr>
+<tr><td>Poids CPU (<code>W2H</code>…)</td><td>int8 [o][25][ci]</td><td>idem</td></tr>
+<tr><td>Entrée d'une tâche FPGA</td><td>mots 32 bits [11][11][32] (4 canaux par mot)</td><td>15 488 octets</td></tr>
+<tr><td>Résultat d'une tâche / d'une tuile</td><td>int32 [canal][4][4]</td><td>4 096 / 1 024 octets</td></tr>
+<tr><td>Latents</td><td>float [53][4][4], canal k = canal <code>canaux_actifs[k]</code> de y</td><td>3 392 octets</td></tr>
+</table>
+<p><b>Coordonnées d'une tâche.</b> Tâche t de la liste a : tuile spatiale s = t mod (nt²), avec nt = OH / 4 ; coin de la tuile dans le tampon bordé : ligne 8·(s div nt), colonne 8·(s mod nt). Groupes de 16 canaux : g = (a · par_liste / nt² + t div nt²) · gpt + i.</p>
+
+<h2 id="aB">Annexe B — Constantes et paramètres réglables</h2>
+<table>
+<tr><th>Nom</th><th>Valeur</th><th>Où / comment</th></tr>
+<tr><td>Seuil des canaux morts</td><td>Σ|w| &lt; 0,1</td><td>optim_export_acetone.py (<code>SEUIL_MORT</code>)</td></tr>
+<tr><td>Seuil sur γ</td><td>≤ 10<sup>−6</sup></td><td>optim_export_acetone.py (<code>SEUIL_GAMMA</code>)</td></tr>
+<tr><td>Calibration</td><td>1 000 images, centile 99,99, graine 0</td><td>gen_ga_locod.py</td></tr>
+<tr><td><code>NB_THREADS</code></td><td>2</td><td>compilation (noyaux)</td></tr>
+<tr><td><code>NB_TRAVAILLEURS</code></td><td>2</td><td>compilation (fils de tuiles)</td></tr>
+<tr><td><code>PART_CPU</code></td><td>absente (dynamique)</td><td>variable d'environnement (mode flux)</td></tr>
+<tr><td><code>N_FLUX</code></td><td>16</td><td>compilation (mode E)</td></tr>
+<tr><td><code>GDN_BLOC</code> / <code>GQ_BLOC</code></td><td>32 / 16 pixels</td><td>noyaux_ga.h / ga_locod_core.c</td></tr>
+<tr><td>Attente du FPGA</td><td>85 % de la durée moyenne</td><td><code>attendre_fpga</code></td></tr>
+<tr><td>Moyenne glissante des durées</td><td>0,8 / 0,2</td><td><code>noter_duree</code></td></tr>
+<tr><td>Priorité des fils de calcul en mode D</td><td>nice 10</td><td><code>travailleur_cpu</code></td></tr>
+<tr><td>Priorité du fil FPGA en flux</td><td>SCHED_FIFO 10</td><td><code>encoder_flux</code></td></tr>
+<tr><td>Bambu</td><td><code>-O3 --clock-period=7</code></td><td>variable <code>BAMBU_OPTIM</code></td></tr>
+</table>
+
+<h2 id="aC">Annexe C — Arborescence des fichiers</h2>
+<pre>export_aidge/bmshj2018-factorized/
+├── ga.onnx                        codeur d'origine
+├── optim_export_acetone.py        optimisation Aidge + export Acetone
+├── etude_canaux_morts.py          etude des canaux latents morts
+├── canaux_morts_compressai.json   resultat de l'etude
+├── etude_gamma.py                 etude des seuils sur gamma
+├── noyaux_acetone/                noyaux_ga.h, conv2d_rapide.jinja, gdn.jinja, README_export.md
+└── export_ga_acetone_optim/       export genere
+
+locod_sandbox/aidge_locod_optim/
+├── ga_locod_core.c                programme LoCod (source)
+├── lecture_image.c                lecture PNG / PPM / .bin
+├── gen_ga_locod.py                generateur de ga_locod.c
+├── ga_locod.c                     fichier unique pour locod.sh (genere)
+├── quantif_resultats.json         echelles et qualite
+├── canaux_latents.json            correspondance des canaux
+└── cycles_v2/                     simulations Bambu de l'accelerateur v2
+
+locod_sandbox/build/aidge_locod_v2/
+├── fpga.bin, locod-cpu            fichiers pour la carte
+└── rapport_timing.txt, rapport_utilisation.txt</pre>
+
+<h2 id="aD">Annexe D — Anomalies d'outils et contournements</h2>
+<table>
+<tr><th>Outil</th><th>Anomalie</th><th>Contournement</th></tr>
+<tr><td>Aidge 0.10 / Acetone 0.4</td><td>mémoire comptée 4 fois (octets remultipliés)</td><td><code>memoire_optimisee</code></td></tr>
+<tr><td>Acetone 0.4</td><td>gabarit <code>Pad</code> faux en 4D</td><td>garder <code>PaddedConv2D</code></td></tr>
+<tr><td>Acetone 0.4</td><td><code>generate_libdnn</code> passe <code>outputs_dtype</code> pour les entrées</td><td>sans effet ici</td></tr>
+<tr><td>Acetone 0.4</td><td>Makefile en <code>-O0 -g</code> ; <code>mem[]</code> sans alignement</td><td>compilation directe ; accès non alignés</td></tr>
+<tr><td>Aidge 0.10</td><td>nœuds fusionnés sans nom refusés par l'export</td><td>nommage par le script</td></tr>
+<tr><td>LoCod</td><td>recopie de la structure de paramètres complète à chaque lancement</td><td>écriture directe de l'entrée</td></tr>
+<tr><td>LoCod</td><td>scrutation par <code>usleep(1)</code> : un cœur consommé par un fil temps réel</td><td>sommeil programmé avant interrogation</td></tr>
+<tr><td>LoCod</td><td>repérage textuel de <code>FPGA(</code> et <code>init_locod(</code></td><td>contrôle par le générateur</td></tr>
+<tr><td>Bambu</td><td>estimation de période optimiste (7 ns visés, ≈ 9,8 ns réels)</td><td>marge de période ; vérification Vivado</td></tr>
+<tr><td>gcc 12 (ARM, -O2)</td><td>tableau de vecteurs NEON gardé en mémoire dans une boucle</td><td>accumulateurs nommés ; vérification de l'assembleur</td></tr>
+<tr><td>QEMU</td><td>temps sans rapport avec la carte (NEON flottant émulé lentement)</td><td>mesures uniquement sur la carte</td></tr>
+</table>
+
+<h2 id="aE">Annexe E — Glossaire</h2>
+<table class="kv">
+<tr><td>AXI GP0 / HP0</td><td>ports du Zynq : registres du FPGA / accès du FPGA à la DDR</td></tr>
+<tr><td>Bambu</td><td>synthèse de haut niveau C → Verilog utilisée par LoCod</td></tr>
+<tr><td>BRAM</td><td>mémoire interne du FPGA (140 blocs de 36 Kb)</td></tr>
+<tr><td>bpp, PSNR</td><td>débit en bits par pixel ; rapport signal sur bruit de crête</td></tr>
+<tr><td>CSR</td><td>format creux : débuts de ligne, colonnes et valeurs non nulles</td></tr>
+<tr><td>GDN</td><td>normalisation divisive généralisée des modèles de Ballé</td></tr>
+<tr><td>HWC / CHW</td><td>rangement pixel par pixel (canaux contigus) / canal par canal</td></tr>
+<tr><td>MAC</td><td>multiplication-accumulation</td></tr>
+<tr><td>Méta-opérateur</td><td>nœud Aidge regroupant un sous-graphe</td></tr>
+<tr><td>NEON</td><td>unité vectorielle ARM (4 flottants ou 16 octets par vecteur 128 bits)</td></tr>
+<tr><td>nice, SCHED_FIFO</td><td>priorité ordinaire abaissée ; ordonnancement temps réel Linux</td></tr>
+<tr><td>Symbole</td><td>entier round(y − médiane) codé et transmis</td></tr>
+<tr><td>Tâche, tuile</td><td>64 canaux × 4×4 pixels (FPGA, conv2) ; 16 canaux × 4×4 pixels (CPU)</td></tr>
+<tr><td>WNS</td><td>marge du chemin le plus lent ; positive : timing respecté</td></tr>
+</table>
+
+<h2 class="chap" id="aF">Annexe F — Code source commenté</h2>
+<p>Code source de la solution finale, tel qu'il se trouve dans le dépôt. Les commentaires du code font partie de la documentation ; les guides ci-dessous indiquent l'ordre de lecture.</p>
+<h3>F.1 Programme LoCod (source du fichier unique ga_locod.c)</h3>
+<p><code>locod_sandbox/aidge_locod_optim/ga_locod_core.c</code> — 1128 lignes. Ordre de lecture conseillé : constantes et partie FPGA (accélérateur v2, CORPS_V2) ; tuile_cpu (produit matriciel int8 HWC) ; conv0_int16 ; structures de répartition (couche_t, prendre_debut, prendre_fin, travailleur_cpu) ; lancer_fpga / attendre_fpga ; conv_int8 ; gdnq_tache et le choix de version ; encoder_int8 ; mode flux (job_t, fil_fpga_flux, encoder_flux) ; charger_poids_fpga ; main. Les emplacements /*@@NOYAUX@@*/, /*@@IMAGE@@*/ et /*@@DONNEES@@*/ sont remplis par le générateur.</p>
+<pre class="src">/*
+ * Codeur g_a de Balle (bmshj2018-factorized, qualite 3) optimise dans Aidge, exporte avec Acetone,
+ * puis reparti CPU / FPGA pour LoCod (PYNQ-Z2 : 2 x Cortex-A9 + FPGA Artix-7).
+ * Fichier GENERE par gen_ga_locod.py a partir de ga_locod_core.c : modifier ga_locod_core.c.
+ *
+ *  image 64x64 RGB
+ *   -&gt; conv0 5x5/2 (3 -&gt; 128) + GDN     CPU, flottant (noyaux de l&#x27;export Acetone : NEON, 2 fils)
+ *   -&gt; quantification int8 (une echelle par canal, compensee dans les poids), fusionnee au GDN
+ *   -&gt; conv2 5x5/2 (128 -&gt; 128)          int8, taches reparties entre FPGA (2 accelerateurs qui
+ *                                         gardent les poids de conv2) et CPU (NEON int8) : resultat
+ *                                         identique bit a bit quel que soit l&#x27;executant
+ *   -&gt; GDN, int8
+ *   -&gt; conv4 5x5/2 (128 -&gt; 128)          int8, CPU (NEON)
+ *   -&gt; GDN, int8
+ *   -&gt; conv6 5x5/2 (128 -&gt; 53)           53 canaux actifs (les 139 autres sont morts, cf. Aidge)
+ *   -&gt; latents y : 53 x 4 x 4 float32
+ *
+ * Accelerateur v2 : une tache = 64 canaux de sortie x 4x4 pixels de conv2 ; poids gardes dans
+ * l&#x27;accelerateur pour toute la duree du programme (charges une fois au demarrage).
+ *
+ * Usage : ./locod-cpu [image.png|image.ppm|image.bin] [latents.bin]
+ *   sans image : image de test integree, comparee a la sortie attendue (Python).
+ *   Le programme mesure et compare 4 facons de calculer :
+ *     A. tout flottant sur le CPU (= export Acetone, identique bit a bit a Aidge)
+ *     B. int8, convolutions sur le CPU seul       C. int8, conv2 sur le FPGA seul (conv4/6 CPU)
+ *     D. int8, conv2 sur FPGA + CPU ensemble (repartition dynamique), conv4/6 CPU -&gt; latents.bin
+ *
+ * Regles LoCod : les mots-cles lus par locod.sh n&#x27;apparaissent que dans les vrais appels du main.
+ * Compilation sans LoCod (verification sur PC) : gcc -DSANS_LOCOD -O2 -pthread ga_locod.c -lm
+ */
+#ifndef LOCOD_FPGA
+#ifndef SANS_LOCOD
+#include &quot;locod.h&quot;
+#endif
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;ctype.h&gt;
+#include &lt;math.h&gt;
+#include &lt;time.h&gt;
+#include &lt;pthread.h&gt;
+#include &lt;unistd.h&gt;
+#include &lt;sys/resource.h&gt;
+#include &lt;sys/syscall.h&gt;
+#endif //LOCOD_FPGA
+
+#define CIN    128                 /* canaux d&#x27;entree des 3 convolutions int8            */
+#define TO     16                  /* canaux de sortie par tuile CPU                     */
+#define OT     4                   /* tuile de sortie OT x OT                            */
+#define IT     (2 * OT + 3)        /* tuile d&#x27;entree correspondante (noyau 5, pas 2)     */
+
+/* ======================= Partie FPGA (vue par Bambu) ======================= */
+/* Accelerateur v2 (conv2 uniquement) : 2 accelerateurs, chacun garde EN PERMANENCE les poids de
+   64 canaux de sortie de conv2 (205 ko en BRAM), charges une seule fois au demarrage.
+   Une tache = 64 canaux de sortie x 4x4 pixels, sur les 128 canaux d&#x27;entree.
+   Entree : 11x11 pixels, rangee pixel par pixel, 4 canaux par mot de 32 bits (32 mots par pixel),
+   coupee en mots pairs / impairs (2 memoires) ; poids : 8 banques (canaux o = 8j + b dans la banque
+   b), chacune coupee en mots pairs / impairs. Chaque iteration lit 4 mots d&#x27;entree et 4 mots par
+   banque : 8 canaux x 16 produits = 128 multiplications-accumulations.
+   Mesure Bambu (-O3, periode 7 ns) : 197 000 cycles par tache (2 ms a 100 MHz), hors acces DDR. */
+#define CW      (CIN / 4)               /* mots de 4 canaux par pixel           */
+#define CH      (CW / 2)                /* mots par moitie (pairs / impairs)    */
+#define X_MOTS  (IT * IT * CW)          /* 3872 mots d&#x27;entree par tache         */
+#define CA      64                      /* canaux de sortie par accelerateur    */
+#define NBQ     8                       /* banques = canaux en parallele        */
+#define NG      (CA / NBQ)              /* groupes de 8 canaux                  */
+#define BH_MOTS (NG * 25 * CH)          /* 3200 mots par demi-banque            */
+#define W_MOTS  (CA * 25 * CW)          /* 51200 mots de poids par accelerateur */
+#define NB_ACC  2
+
+struct param_v2  { int charger_poids; int x[X_MOTS]; int w[W_MOTS]; };
+struct result_v2 { int acc[CA * OT * OT]; };
+
+#define OCT(v, n) ((signed char)((v) &gt;&gt; (8 * (n))))
+#define DOT4(a, b) (OCT(a, 0) * OCT(b, 0) + OCT(a, 1) * OCT(b, 1) + OCT(a, 2) * OCT(b, 2) + OCT(a, 3) * OCT(b, 3))
+#define D4(A0, A1, B0, B1, E, O, W) (DOT4(A0, E[W]) + DOT4(A1, E[W + 1]) + DOT4(B0, O[W]) + DOT4(B1, O[W + 1]))
+
+/* Memoires d&#x27;un accelerateur (chaque accelerateur a les siennes, y compris en logiciel) */
+#define MEMOIRES_V2(S)                                                                             \
+static int xe##S[X_MOTS / 2], xo##S[X_MOTS / 2];                                                   \
+static int e0##S[BH_MOTS], o0##S[BH_MOTS], e1##S[BH_MOTS], o1##S[BH_MOTS];                         \
+static int e2##S[BH_MOTS], o2##S[BH_MOTS], e3##S[BH_MOTS], o3##S[BH_MOTS];                         \
+static int e4##S[BH_MOTS], o4##S[BH_MOTS], e5##S[BH_MOTS], o5##S[BH_MOTS];                         \
+static int e6##S[BH_MOTS], o6##S[BH_MOTS], e7##S[BH_MOTS], o7##S[BH_MOTS];
+
+/* Corps d&#x27;un accelerateur (p : parametres, r : resultat, S : suffixe de ses memoires) */
+#define CORPS_V2(p, r, S) {                                                                        \
+    int i, j, k, c, px, oy, ox, ky, kx;                                                            \
+    for (i = 0; i &lt; X_MOTS / 2; i++) { xe##S[i] = p-&gt;x[2 * i]; xo##S[i] = p-&gt;x[2 * i + 1]; }       \
+    if (p-&gt;charger_poids)                                                                          \
+        for (j = 0; j &lt; NG; j++)                                                                   \
+            for (i = 0; i &lt; 25 * CH; i++) {                                                        \
+                int d = j * 25 * CH + i, s = (j * NBQ) * 25 * CW + 2 * i;                          \
+                e0##S[d] = p-&gt;w[s];            o0##S[d] = p-&gt;w[s + 1];                             \
+                e1##S[d] = p-&gt;w[s + 25 * CW];  o1##S[d] = p-&gt;w[s + 25 * CW + 1];                   \
+                e2##S[d] = p-&gt;w[s + 50 * CW];  o2##S[d] = p-&gt;w[s + 50 * CW + 1];                   \
+                e3##S[d] = p-&gt;w[s + 75 * CW];  o3##S[d] = p-&gt;w[s + 75 * CW + 1];                   \
+                e4##S[d] = p-&gt;w[s + 100 * CW]; o4##S[d] = p-&gt;w[s + 100 * CW + 1];                  \
+                e5##S[d] = p-&gt;w[s + 125 * CW]; o5##S[d] = p-&gt;w[s + 125 * CW + 1];                  \
+                e6##S[d] = p-&gt;w[s + 150 * CW]; o6##S[d] = p-&gt;w[s + 150 * CW + 1];                  \
+                e7##S[d] = p-&gt;w[s + 175 * CW]; o7##S[d] = p-&gt;w[s + 175 * CW + 1];                  \
+            }                                                                                      \
+    for (px = 0; px &lt; OT * OT; px++) {                                                             \
+        oy = px &gt;&gt; 2; ox = px &amp; 3;                                                                 \
+        for (j = 0; j &lt; NG; j++) {                                                                 \
+            int s0 = 0, s1 = 0, s2 = 0, s3 = 0, s4 = 0, s5 = 0, s6 = 0, s7 = 0;                    \
+            int wi = j * 25 * CH;                                                                  \
+            for (ky = 0; ky &lt; 5; ky++)                                                             \
+                for (kx = 0; kx &lt; 5; kx++) {                                                       \
+                    int xi = ((2 * oy + ky) * IT + 2 * ox + kx) * CH;                              \
+                    for (c = 0; c &lt; CH; c += 2) {                                                  \
+                        int a0 = xe##S[xi + c], a1 = xe##S[xi + c + 1];                            \
+                        int b0 = xo##S[xi + c], b1 = xo##S[xi + c + 1];                            \
+                        s0 += D4(a0, a1, b0, b1, e0##S, o0##S, wi); s1 += D4(a0, a1, b0, b1, e1##S, o1##S, wi); \
+                        s2 += D4(a0, a1, b0, b1, e2##S, o2##S, wi); s3 += D4(a0, a1, b0, b1, e3##S, o3##S, wi); \
+                        s4 += D4(a0, a1, b0, b1, e4##S, o4##S, wi); s5 += D4(a0, a1, b0, b1, e5##S, o5##S, wi); \
+                        s6 += D4(a0, a1, b0, b1, e6##S, o6##S, wi); s7 += D4(a0, a1, b0, b1, e7##S, o7##S, wi); \
+                        wi += 2;                                                                   \
+                    }                                                                              \
+                }                                                                                  \
+            k = (j * NBQ) * OT * OT + px;                                                          \
+            r-&gt;acc[k] = s0;               r-&gt;acc[k + OT * OT] = s1;                                \
+            r-&gt;acc[k + 2 * OT * OT] = s2; r-&gt;acc[k + 3 * OT * OT] = s3;                            \
+            r-&gt;acc[k + 4 * OT * OT] = s4; r-&gt;acc[k + 5 * OT * OT] = s5;                            \
+            r-&gt;acc[k + 6 * OT * OT] = s6; r-&gt;acc[k + 7 * OT * OT] = s7;                            \
+        }                                                                                          \
+    }                                                                                              \
+}
+
+MEMOIRES_V2(_a)
+MEMOIRES_V2(_b)
+
+/* Un exemplaire par accelerateur (locod.sh exige un nom de fonction different par accelerateur).
+   Accelerateur 0 : canaux 0..63 de conv2 ; accelerateur 1 : canaux 64..127. */
+void conv2_fpga_0(struct param_v2 *param, struct result_v2 *result) CORPS_V2(param, result, _a)
+void conv2_fpga_1(struct param_v2 *param, struct result_v2 *result) CORPS_V2(param, result, _b)
+
+#ifndef LOCOD_FPGA
+/* ======================= Partie CPU ======================= */
+
+/* ---- Noyaux flottants de l&#x27;export Aidge / Acetone (noyaux_ga.h) ---- */
+/*@@NOYAUX@@*/
+
+/* ---- Lecture d&#x27;image ---- */
+/*@@IMAGE@@*/
+
+/* ---- Donnees generees (poids, echelles, image de test, sorties attendues) ---- */
+/*@@DONNEES@@*/
+
+#ifndef NB_TRAVAILLEURS
+#define NB_TRAVAILLEURS 2          /* fils CPU qui calculent des tuiles int8 en meme temps que le FPGA */
+#endif
+
+static double now_s(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &amp;t);
+    return t.tv_sec + 1e-9 * t.tv_nsec;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Tuile int8 sur le CPU : meme calcul que l&#x27;accelerateur (resultat identique) */
+/* Format HWC : pour chaque pixel, les 128 canaux sont contigus. Pour un pixel de sortie et une  */
+/* position (ky, kx) du noyau, le produit scalaire porte sur 128 octets contigus de l&#x27;entree et */
+/* 128 octets contigus des poids : produits int8 x int8 par 8 (vmull_s8 / vmlal_s8, 2 produits  */
+/* par voie int16, sans debordement car |a|, |w| &lt;= 127), puis somme par paires en int32         */
+/* (vpadal_s16). Bloc de 4 canaux x 2 pixels = 8 accumulateurs.                                  */
+/* x : coin de la tuile dans ah [P_][P_][CIN] ; w : [TO][25][CIN] ; acc : [TO][OT][OT]           */
+/* ------------------------------------------------------------------------- */
+static void tuile_cpu(const signed char *x, int P_, const signed char *w, int *acc)
+{
+    int off[25], o, p, k, j;
+    for (k = 0; k &lt; 25; k++) off[k] = ((k / 5) * P_ + k % 5) * CIN;
+    for (o = 0; o &lt; TO; o += 4)
+        for (p = 0; p &lt; OT * OT; p += 2) {
+            const signed char *xa = x + ((2 * (p / OT)) * P_ + 2 * (p % OT)) * CIN;   /* pixel p   */
+            const signed char *xb = xa + 2 * CIN;                                     /* pixel p+1 */
+            const signed char *wo = w + (size_t)o * 25 * CIN;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+            int32x4_t s0a = vdupq_n_s32(0), s0b = s0a, s1a = s0a, s1b = s0a, s2a = s0a, s2b = s0a, s3a = s0a, s3b = s0a;
+            for (k = 0; k &lt; 25; k++) {
+                const signed char *pa = xa + off[k], *pb = xb + off[k], *pw = wo + k * CIN;
+                int c;
+                for (c = 0; c &lt; CIN; c += 16) {
+                    int8x16_t va = vld1q_s8(pa + c), vb = vld1q_s8(pb + c), wv;
+                    int16x8_t t;
+#define PRODUIT(J, SA, SB) wv = vld1q_s8(pw + (J) * 25 * CIN + c);                                     \
+                    t = vmull_s8(vget_low_s8(wv), vget_low_s8(va)); t = vmlal_s8(t, vget_high_s8(wv), vget_high_s8(va)); \
+                    SA = vpadalq_s16(SA, t);                                                              \
+                    t = vmull_s8(vget_low_s8(wv), vget_low_s8(vb)); t = vmlal_s8(t, vget_high_s8(wv), vget_high_s8(vb)); \
+                    SB = vpadalq_s16(SB, t);
+                    PRODUIT(0, s0a, s0b) PRODUIT(1, s1a, s1b) PRODUIT(2, s2a, s2b) PRODUIT(3, s3a, s3b)
+#undef PRODUIT
+                }
+            }
+#define SOMME(S) ({ int32x2_t r_ = vadd_s32(vget_low_s32(S), vget_high_s32(S)); vget_lane_s32(vpadd_s32(r_, r_), 0); })
+            acc[(o + 0) * OT * OT + p] = SOMME(s0a); acc[(o + 0) * OT * OT + p + 1] = SOMME(s0b);
+            acc[(o + 1) * OT * OT + p] = SOMME(s1a); acc[(o + 1) * OT * OT + p + 1] = SOMME(s1b);
+            acc[(o + 2) * OT * OT + p] = SOMME(s2a); acc[(o + 2) * OT * OT + p + 1] = SOMME(s2b);
+            acc[(o + 3) * OT * OT + p] = SOMME(s3a); acc[(o + 3) * OT * OT + p + 1] = SOMME(s3b);
+#undef SOMME
+            (void)j;
+#else
+            for (j = 0; j &lt; 4; j++) {
+                int sa = 0, sb = 0, c;
+                for (k = 0; k &lt; 25; k++) {
+                    const signed char *pa = xa + off[k], *pb = xb + off[k], *pw = wo + ((size_t)j * 25 + k) * CIN;
+                    for (c = 0; c &lt; CIN; c++) { sa += pw[c] * pa[c]; sb += pw[c] * pb[c]; }
+                }
+                acc[(o + j) * OT * OT + p] = sa; acc[(o + j) * OT * OT + p + 1] = sb;
+            }
+#endif
+        }
+}
+
+/* Poids int8 reordonnes pour le CPU : [cpad][CIN][25] -&gt; [cpad][25][CIN] */
+static signed char *vers_hwc(const signed char *w, int cpad) {
+    signed char *r = (signed char *)malloc((size_t)cpad * 25 * CIN + 64);
+    int o, ci, k;
+    if (!r) { printf(&quot;memoire insuffisante\n&quot;); exit(1); }
+    for (o = 0; o &lt; cpad; o++)
+        for (ci = 0; ci &lt; CIN; ci++)
+            for (k = 0; k &lt; 25; k++)
+                r[((size_t)o * 25 + k) * CIN + ci] = w[((size_t)o * CIN + ci) * 25 + k];
+    return r;
+}
+
+/* ------------------------------------------------------------------------- */
+/* conv0 en entiers : pixels 0..255 (int16) x poids int16 (une echelle par canal), somme int32  */
+/* exacte, puis z = (float)acc * S0C[c] + B0[c]. Bloc de 4 canaux x 8 pixels en registres pour  */
+/* toute la somme (3 canaux x 5 x 5) : aucune relecture des sorties.                            */
+/* ------------------------------------------------------------------------- */
+#define C0_H 64                       /* image 64x64, sortie 32x32 */
+#define C0_P (C0_H + 4)               /* largeur bordee */
+typedef struct { const short *xp; float *z; int c0, c1; } conv0_args_t;
+
+static void conv0_tache(void *arg)
+{
+    const conv0_args_t *a = (const conv0_args_t *)arg;
+    int c, m, n, i, h, q, j;
+    for (c = a-&gt;c0; c &lt; a-&gt;c1; c += 4)
+        for (m = 0; m &lt; 32; m++)
+            for (n = 0; n &lt; 32; n += 8) {
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+                int32x4_t a0 = vdupq_n_s32(0), a1 = a0, a2 = a0, a3 = a0, b0 = a0, b1 = a0, b2 = a0, b3 = a0;
+                for (i = 0; i &lt; 3; i++)
+                    for (h = 0; h &lt; 5; h++) {
+                        const short *xr = a-&gt;xp + ((size_t)i * C0_P + 2 * m + h) * C0_P + 2 * n;
+                        const short *wr = W0Q16 + ((size_t)c * 3 + i) * 25 + h * 5;
+                        /* poids q = 0..3 dans w*, q = 4 dans la voie 3 de v* (lecture decalee de 1) */
+                        int16x4_t w0 = vld1_s16(wr),          v0 = vld1_s16(wr + 1);
+                        int16x4_t w1 = vld1_s16(wr + 75),     v1 = vld1_s16(wr + 76);
+                        int16x4_t w2 = vld1_s16(wr + 150),    v2 = vld1_s16(wr + 151);
+                        int16x4_t w3 = vld1_s16(wr + 225),    v3 = vld1_s16(wr + 226);
+                        int16x8_t x;
+#define TAP(Q, W0, W1, W2, W3, L) x = vld2q_s16(xr + (Q)).val[0];                                      \
+                        a0 = vmlal_lane_s16(a0, vget_low_s16(x), W0, L); b0 = vmlal_lane_s16(b0, vget_high_s16(x), W0, L); \
+                        a1 = vmlal_lane_s16(a1, vget_low_s16(x), W1, L); b1 = vmlal_lane_s16(b1, vget_high_s16(x), W1, L); \
+                        a2 = vmlal_lane_s16(a2, vget_low_s16(x), W2, L); b2 = vmlal_lane_s16(b2, vget_high_s16(x), W2, L); \
+                        a3 = vmlal_lane_s16(a3, vget_low_s16(x), W3, L); b3 = vmlal_lane_s16(b3, vget_high_s16(x), W3, L);
+                        TAP(0, w0, w1, w2, w3, 0) TAP(1, w0, w1, w2, w3, 1) TAP(2, w0, w1, w2, w3, 2)
+                        TAP(3, w0, w1, w2, w3, 3) TAP(4, v0, v1, v2, v3, 3)
+#undef TAP
+                    }
+#define RANGE(J, A, B) {                                                                               \
+                    float *zr = a-&gt;z + ((size_t)(c + J) * 32 + m) * 32 + n;                            \
+                    float32x4_t s_ = vdupq_n_f32(S0C[c + J]), b_ = vdupq_n_f32(B0[c + J]);              \
+                    vst1q_f32(zr, vaddq_f32(vmulq_f32(vcvtq_f32_s32(A), s_), b_));                       \
+                    vst1q_f32(zr + 4, vaddq_f32(vmulq_f32(vcvtq_f32_s32(B), s_), b_)); }
+                RANGE(0, a0, b0) RANGE(1, a1, b1) RANGE(2, a2, b2) RANGE(3, a3, b3)
+#undef RANGE
+                (void)q; (void)j;
+#else
+                for (j = 0; j &lt; 4; j++) {
+                    int nn;
+                    for (nn = 0; nn &lt; 8; nn++) {
+                        int s = 0;
+                        for (i = 0; i &lt; 3; i++)
+                            for (h = 0; h &lt; 5; h++)
+                                for (q = 0; q &lt; 5; q++)
+                                    s += W0Q16[((size_t)(c + j) * 3 + i) * 25 + h * 5 + q] *
+                                         a-&gt;xp[((size_t)i * C0_P + 2 * m + h) * C0_P + 2 * (n + nn) + q];
+                        a-&gt;z[((size_t)(c + j) * 32 + m) * 32 + n + nn] = (float)s * S0C[c + j] + B0[c + j];
+                    }
+                }
+#endif
+            }
+}
+
+/* px : image 3x64x64 en entiers 0..255 */
+static void conv0_int16(const unsigned char *px, float *z)
+{
+    static short xp[3 * C0_P * C0_P + 32];
+    conv0_args_t a[NB_THREADS];
+    int t, i, r, cc, n = noyaux_nb_fils, blocs = 128 / 4;
+    memset(xp, 0, sizeof(xp));
+    for (i = 0; i &lt; 3; i++)
+        for (r = 0; r &lt; C0_H; r++)
+            for (cc = 0; cc &lt; C0_H; cc++)
+                xp[((size_t)i * C0_P + r + 2) * C0_P + cc + 2] = px[((size_t)i * C0_H + r) * C0_H + cc];
+    if (n &gt; NB_THREADS) n = NB_THREADS;
+    if (n &lt; 1) n = 1;
+    for (t = 0; t &lt; n; t++) {
+        a[t].xp = xp; a[t].z = z;
+        a[t].c0 = 4 * (blocs * t / n); a[t].c1 = 4 * (blocs * (t + 1) / n);
+    }
+    noyau_parallele(conv0_tache, a, sizeof(conv0_args_t), n);
+}
+
+/* ------------------------------------------------------------------------- */
+/* Convolution int8 d&#x27;une couche : taches reparties entre FPGA et CPU          */
+/* ------------------------------------------------------------------------- */
+static struct param_v2  P[NB_ACC];
+static struct result_v2 R[NB_ACC];
+
+#ifdef SANS_LOCOD
+static const int fpga_present = 0;          /* les &quot;accelerateurs&quot; sont des appels de fonction */
+#else
+static const int fpga_present = 1;
+#endif
+
+/* Ecriture directe dans la memoire partagee de l&#x27;accelerateur (vraie carte seulement) : seule l&#x27;entree
+   de la tache (15,5 ko) est ecrite ; les poids restent dans l&#x27;accelerateur. accel_memory est la table
+   interne de locod.c (meme definition). */
+#if defined(TARGET_pynqz2) || defined(TARGET_ultra96) || defined(TARGET_enclustra)
+#define ECRITURE_DIRECTE 1
+typedef struct { int phy_addr; int param_len; int result_len; void *mem_ptr; } locod_memoire_t;
+extern locod_memoire_t *accel_memory;
+#endif
+
+static void (*const ACCEL[NB_ACC])(struct param_v2 *, struct result_v2 *) = { conv2_fpga_0, conv2_fpga_1 };
+
+enum { MODE_CPU = 0, MODE_FPGA = 1, MODE_MIXTE = 2 };
+
+static int nb_travailleurs = NB_TRAVAILLEURS;   /* fils CPU pour les tuiles (reglable pour les mesures) */
+
+/* Mesures du chemin FPGA (fil principal) */
+static double t_prep_fpga, t_attente_fpga;
+/* Duree moyenne d&#x27;une tache (moyenne glissante), mesuree en marche : sert a la repartition */
+static double duree_cpu, duree_fpga;            /* secondes par tache de 64 canaux (CPU : par fil) */
+static double somme_cpu, somme_fpga; static int nb_mes_cpu, nb_mes_fpga;   /* pour le diagnostic */
+static void noter_duree(double *moy, double d) { *moy = (*moy == 0) ? d : 0.8 * *moy + 0.2 * d; }
+
+/* Une couche est decoupee en taches rangees dans nlist listes. Tache t de la liste a :
+   tuile spatiale s = t % nt2, groupes de 16 canaux g = (a * (par_liste / nt2) + t / nt2) * gpt + i,
+   i = 0..gpt-1. conv2 avec FPGA : 2 listes (une par accelerateur), 16 taches de 64 canaux (gpt = 4).
+   Sinon : 1 liste, taches de 16 canaux (gpt = 1). Le FPGA prend le debut de sa liste, les fils CPU
+   la fin de la liste la plus longue. */
+typedef struct {
+    const signed char *ah; int P_;            /* entree HWC [P_][P_][CIN], bordee de 2 zeros */
+    const signed char *wh;                    /* poids CPU [cpad][25][CIN] */
+    int cout;
+    const float *scale, *bias; float *z;      /* sortie z[cout][OH][OH] = acc * scale + bias */
+    int OH, nt, nt2;
+    int nlist, par_liste, gpt;
+    int debut[NB_ACC], fin[NB_ACC];
+    int taches_cpu, taches_fpga, mode, nb_fils_cpu;
+    pthread_mutex_t verrou;
+} couche_t;
+
+static void tache_vers_gs(const couche_t *L, int a, int t, int *g0, int *s) {
+    *s = t % L-&gt;nt2;
+    *g0 = (a * (L-&gt;par_liste / L-&gt;nt2) + t / L-&gt;nt2) * L-&gt;gpt;
+}
+
+static void ranger(couche_t *L, int g, int s, const int *acc) {
+    int ty = s / L-&gt;nt, tx = s % L-&gt;nt, o, oy, ox, OH = L-&gt;OH;
+    for (o = 0; o &lt; TO; o++) {
+        int c = g * TO + o;
+        if (c &gt;= L-&gt;cout) break;            /* canaux de remplissage (conv6 : 53 -&gt; 64) */
+        for (oy = 0; oy &lt; OT; oy++)
+            for (ox = 0; ox &lt; OT; ox++)
+                L-&gt;z[(c * OH + ty * OT + oy) * OH + tx * OT + ox] =
+                    (float)acc[(o * OT + oy) * OT + ox] * L-&gt;scale[c] + L-&gt;bias[c];
+    }
+}
+
+/* Le CPU prend la derniere tache de la liste la plus longue ; renvoie 0 s&#x27;il n&#x27;y en a plus. */
+static int prendre_fin(couche_t *L, int *a_out, int *t_out, double duree_precedente) {
+    int a, best = -1, reste = 0;
+    pthread_mutex_lock(&amp;L-&gt;verrou);
+    if (duree_precedente &gt; 0) {                 /* ramenee a une tache de 64 canaux */
+        double d64 = duree_precedente * (CA / TO) / L-&gt;gpt;
+        noter_duree(&amp;duree_cpu, d64); somme_cpu += d64; nb_mes_cpu++;
+    }
+    for (a = 0; a &lt; L-&gt;nlist; a++)
+        if (L-&gt;fin[a] - L-&gt;debut[a] &gt; reste) { reste = L-&gt;fin[a] - L-&gt;debut[a]; best = a; }
+    if (best &gt;= 0) { *a_out = best; *t_out = --L-&gt;fin[best]; L-&gt;taches_cpu++; }
+    pthread_mutex_unlock(&amp;L-&gt;verrou);
+    return best &gt;= 0;
+}
+/* Le FPGA prend la premiere tache de sa liste. En mode mixte, il la refuse si les fils CPU
+   finiraient tout le reste avant lui : sinon le CPU attendrait la derniere tache du FPGA. */
+static int prendre_debut(couche_t *L, int a, int *t_out) {
+    int ok, j, reste = 0;
+    pthread_mutex_lock(&amp;L-&gt;verrou);
+    ok = L-&gt;debut[a] &lt; L-&gt;fin[a];
+    if (ok &amp;&amp; L-&gt;mode == MODE_MIXTE &amp;&amp; L-&gt;nb_fils_cpu &gt; 0 &amp;&amp; duree_cpu &gt; 0 &amp;&amp; duree_fpga &gt; 0) {
+        for (j = 0; j &lt; L-&gt;nlist; j++) reste += L-&gt;fin[j] - L-&gt;debut[j];
+        if ((reste - 1) * duree_cpu / L-&gt;nb_fils_cpu &lt; duree_fpga) ok = 0;
+    }
+    if (ok) { *t_out = L-&gt;debut[a]++; L-&gt;taches_fpga++; }
+    pthread_mutex_unlock(&amp;L-&gt;verrou);
+    return ok;
+}
+
+static void *travailleur_cpu(void *arg) {
+    couche_t *L = (couche_t *)arg;
+    int acc[TO * OT * OT], a, t, g0, s, i;
+    double d = 0;
+    /* priorite plus basse (nice 10) quand le FPGA travaille aussi : le fil qui le pilote reprend la
+       main des qu&#x27;un accelerateur a fini, au lieu d&#x27;attendre qu&#x27;un coeur se libere */
+    if (L-&gt;mode == MODE_MIXTE &amp;&amp; L-&gt;nlist == NB_ACC)
+        setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);
+    while (prendre_fin(L, &amp;a, &amp;t, d)) {
+        double t0 = now_s();
+        const signed char *x;
+        tache_vers_gs(L, a, t, &amp;g0, &amp;s);
+        x = L-&gt;ah + ((size_t)(2 * OT * (s / L-&gt;nt)) * L-&gt;P_ + 2 * OT * (s % L-&gt;nt)) * CIN;
+        for (i = 0; i &lt; L-&gt;gpt; i++) {
+            tuile_cpu(x, L-&gt;P_, L-&gt;wh + (size_t)(g0 + i) * TO * 25 * CIN, acc);
+            ranger(L, g0 + i, s, acc);
+        }
+        d = now_s() - t0;
+    }
+    return NULL;
+}
+
+/* Prepare la tache t (tuile spatiale) et lance l&#x27;accelerateur a (conv2). L&#x27;entree est recopiee du
+   tampon HWC : 11 lignes de 11 pixels x 128 canaux, contigues. */
+static double t_lance[NB_ACC];
+static void lancer_fpga(couche_t *L, int a, int t) {
+    int g0, s, row;
+    signed char *xb = (signed char *)P[a].x;
+    double t0 = now_s();
+    t_lance[a] = t0;
+    tache_vers_gs(L, a, t, &amp;g0, &amp;s);
+    for (row = 0; row &lt; IT; row++)
+        memcpy(xb + (size_t)row * IT * CIN,
+               L-&gt;ah + ((size_t)(2 * OT * (s / L-&gt;nt) + row) * L-&gt;P_ + 2 * OT * (s % L-&gt;nt)) * CIN, IT * CIN);
+    P[a].charger_poids = 0;
+    if (!fpga_present) {                  /* PC : la fonction de l&#x27;accelerateur, ici */
+        ACCEL[a](&amp;P[a], &amp;R[a]);
+        t_prep_fpga += now_s() - t0;
+        return;
+    }
+#ifndef SANS_LOCOD
+#ifdef ECRITURE_DIRECTE
+    {
+        struct param_v2 *dst = (struct param_v2 *)accel_memory[a].mem_ptr;
+        memcpy(dst-&gt;x, P[a].x, sizeof(P[a].x));
+        dst-&gt;charger_poids = 0;
+    }
+#else
+    cp_param_and_result_to_accel_memory(&amp;P[a], &amp;R[a], a);
+#endif
+    t_prep_fpga += now_s() - t0;
+    start_accelerator(a);
+#endif
+}
+/* Attente d&#x27;un accelerateur. wait_accelerator() de LoCod interroge le registre d&#x27;etat en boucle
+   avec usleep(1) : pour un fil temps reel, chaque usleep dure vraiment ~1 us et le fil occupait un
+   coeur entier a attendre. On dort donc d&#x27;abord jusqu&#x27;a ~85 % de la duree attendue d&#x27;une tache
+   (moyenne mesuree), puis seulement on interroge. */
+static void attendre_fpga(int a) {
+    double t0 = now_s();
+#ifndef SANS_LOCOD
+    if (fpga_present) {
+        double reste = t_lance[a] + 0.85 * duree_fpga - t0;
+        if (duree_fpga &gt; 0 &amp;&amp; reste &gt; 0.0002) usleep((useconds_t)(reste * 1e6));
+        wait_accelerator(&amp;R[a], a);
+    }
+#endif
+    t_attente_fpga += now_s() - t0;
+    if (fpga_present) {
+        double d = now_s() - t_lance[a];
+        noter_duree(&amp;duree_fpga, d); somme_fpga += d; nb_mes_fpga++;
+    }
+}
+static void ranger_fpga(couche_t *L, int a, int t) {
+    int g0, s, i;
+    tache_vers_gs(L, a, t, &amp;g0, &amp;s);
+    for (i = 0; i &lt; CA / TO; i++) ranger(L, g0 + i, s, R[a].acc + i * TO * OT * OT);
+}
+
+/* fpga_ok : la couche peut aller sur le FPGA (conv2, dont les poids sont dans les accelerateurs) */
+static void conv_int8(const signed char *ah, int H, const signed char *wh, int cout, int cpad,
+                      const float *scale, const float *bias, float *z, int mode, int fpga_ok,
+                      int *nb_cpu, int *nb_fpga)
+{
+    static couche_t L;
+    pthread_t th[NB_TRAVAILLEURS];
+    int a, t, nth = 0, actif[NB_ACC], tache[NB_ACC], ntr = nb_travailleurs;
+    int avec_fpga = fpga_ok &amp;&amp; mode != MODE_CPU;
+    L.ah = ah; L.P_ = H + 4; L.wh = wh; L.cout = cout;
+    L.scale = scale; L.bias = bias; L.z = z; L.OH = H / 2; L.nt = L.OH / OT; L.nt2 = L.nt * L.nt;
+    if (avec_fpga) { L.nlist = NB_ACC; L.gpt = CA / TO; L.par_liste = L.nt2; }
+    else           { L.nlist = 1;      L.gpt = 1;       L.par_liste = cpad / TO * L.nt2; }
+    for (a = 0; a &lt; NB_ACC; a++) { L.debut[a] = 0; L.fin[a] = a &lt; L.nlist ? L.par_liste : 0; }
+    L.taches_cpu = L.taches_fpga = 0; L.mode = mode; L.nb_fils_cpu = 0;
+    pthread_mutex_init(&amp;L.verrou, NULL);
+    if (ntr &gt; NB_TRAVAILLEURS) ntr = NB_TRAVAILLEURS;
+
+    if (!(avec_fpga &amp;&amp; mode == MODE_FPGA))      /* fils CPU : taches prises par la fin */
+        for (nth = 0; nth &lt; ntr; nth++)
+            if (pthread_create(&amp;th[nth], NULL, travailleur_cpu, &amp;L) != 0) break;
+    L.nb_fils_cpu = nth;
+    if (nth == 0 &amp;&amp; !(avec_fpga &amp;&amp; mode == MODE_FPGA)) travailleur_cpu(&amp;L);   /* pas de fil : ici */
+
+    if (avec_fpga) {                            /* FPGA : taches prises par le debut */
+        for (a = 0; a &lt; NB_ACC; a++) {
+            actif[a] = prendre_debut(&amp;L, a, &amp;tache[a]);
+            if (actif[a]) lancer_fpga(&amp;L, a, tache[a]);
+        }
+        for (;;) {
+            int encore = 0;
+            for (a = 0; a &lt; NB_ACC; a++) {
+                if (!actif[a]) continue;
+                attendre_fpga(a);
+                ranger_fpga(&amp;L, a, tache[a]);
+                actif[a] = prendre_debut(&amp;L, a, &amp;tache[a]);
+                if (actif[a]) { lancer_fpga(&amp;L, a, tache[a]); encore = 1; }
+            }
+            if (!encore) break;
+        }
+    }
+    for (t = 0; t &lt; nth; t++) pthread_join(th[t], NULL);
+    pthread_mutex_destroy(&amp;L.verrou);
+    *nb_cpu += L.taches_cpu * L.gpt; *nb_fpga += L.taches_fpga * L.gpt;   /* compte en tuiles de 16 canaux */
+}
+
+/* Banc d&#x27;essai du FPGA (taches de conv2) : temps d&#x27;une tache avec un seul accelerateur, puis temps
+   de 2 taches lancees ensemble sur les 2 accelerateurs (genent-ils sur le port DDR partage ?). */
+static void banc_fpga(double *t_un, double *t_deux) {
+    static signed char zero[36 * 36 * CIN + 64];
+    static float z[128 * 16 * 16];
+    static couche_t L;
+    int i, a, n = 8;
+    double t0;
+    memset(&amp;L, 0, sizeof(L));
+    L.ah = zero; L.P_ = 36; L.cout = 128; L.scale = SC2; L.bias = B2; L.z = z;
+    L.OH = 16; L.nt = 4; L.nt2 = 16; L.nlist = NB_ACC; L.gpt = CA / TO; L.par_liste = 16; L.mode = MODE_FPGA;
+    t0 = now_s();
+    for (i = 0; i &lt; n; i++) { lancer_fpga(&amp;L, 0, i); attendre_fpga(0); }
+    *t_un = (now_s() - t0) / n;
+    t0 = now_s();
+    for (i = 0; i &lt; n; i++) {
+        for (a = 0; a &lt; NB_ACC; a++) lancer_fpga(&amp;L, a, i);
+        for (a = 0; a &lt; NB_ACC; a++) attendre_fpga(a);
+    }
+    *t_deux = (now_s() - t0) / n;
+}
+
+/* GDN + quantification fusionnes (chemin int8) : a = arrondi(x / sqrt(beta + sum gamma x^2) / s_a),
+   ecrit directement au format HWC. 1/sqrt est calcule par l&#x27;estimation NEON (vrsqrte) affinee par
+   2 iterations de Newton (precision proche du float32) : plus de racine ni de division exactes,
+   inutiles ici puisque le resultat est arrondi a l&#x27;entier. Le chemin flottant (A) garde le GDN exact.
+   Blocs de 16 pixels : les entrees du bloc sont d&#x27;abord recopiees cote a cote (xb) avec leurs carres
+   (x2), 2 x 8 ko qui restent ensemble dans le cache L1 (les canaux sont distants de 4 ko en memoire
+   et se chassaient du cache). 4 accumulateurs nommes (gardes dans les registres). */
+#define ARRONDI_MAGIQUE 12582912.0f
+#define GQ_BLOC 16
+static double t_gdn_acc, t_quant_acc;           /* cumules (diagnostic) */
+static double t_gq_copie[NB_THREADS], t_gq_csr[NB_THREADS], t_gq_fin[NB_THREADS];  /* detail par fil */
+typedef struct { const float *z; int H, k; signed char *ah; int p0, p1, fil; } gdnq_args_t;
+
+static void gdnq_tache(void *arg)
+{
+    const gdnq_args_t *a = (const gdnq_args_t *)arg;
+    static __thread float x2[128 * GQ_BLOC] __attribute__((aligned(16)));
+    static __thread float xb[128 * GQ_BLOC] __attribute__((aligned(16)));
+    static __thread signed char qb[GQ_BLOC * 128];
+    const int H = a-&gt;H, HW = H * H, P_ = H + 4, k = a-&gt;k;
+    const int *row = GDN_ROW[k]; const unsigned short *col = GDN_COL[k];
+    const float *val = GDN_VAL[k], *beta = GDN_BETA[k], *inv = INV_S + k * 128;
+    double tc = 0, ts = 0, tf = 0, t0;
+    int p, c, i, kk, n;
+    for (p = a-&gt;p0; p &lt; a-&gt;p1; p += GQ_BLOC) {
+        int np = (a-&gt;p1 - p) &lt; GQ_BLOC ? (a-&gt;p1 - p) : GQ_BLOC;
+        t0 = now_s();
+        for (i = 0; i &lt; 128; ++i) {                       /* copie du bloc et carres */
+            const float *src = a-&gt;z + (size_t)i * HW + p;
+            float *d = xb + i * GQ_BLOC, *d2 = x2 + i * GQ_BLOC;
+            for (n = 0; n &lt; np; ++n) { float v = src[n]; d[n] = v; d2[n] = v * v; }
+        }
+        tc += now_s() - t0; t0 = now_s();
+        for (c = 0; c &lt; 128; ++c) {
+            const float *xc = xb + c * GQ_BLOC;
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+            if (np == GQ_BLOC) {
+                float32x4_t s0 = vdupq_n_f32(beta[c]), s1 = s0, s2 = s0, s3 = s0;
+                const float32x4_t m = vdupq_n_f32(ARRONDI_MAGIQUE), lo = vdupq_n_f32(-127.0f), hi = vdupq_n_f32(127.0f);
+                const float32x4_t sc = vdupq_n_f32(inv[c]);
+                float32x4_t v0, v1, v2, v3, e0, e1, e2, e3;
+                int8_t q8[GQ_BLOC];
+                for (kk = row[c]; kk &lt; row[c + 1]; ++kk) {
+                    const float *xi = x2 + col[kk] * GQ_BLOC;
+                    const float32x4_t g = vld1q_dup_f32(&amp;val[kk]);
+                    float32x4_t l0 = vld1q_f32(xi), l1 = vld1q_f32(xi + 4), l2 = vld1q_f32(xi + 8), l3 = vld1q_f32(xi + 12);
+                    s0 = vmlaq_f32(s0, l0, g); s1 = vmlaq_f32(s1, l1, g);
+                    s2 = vmlaq_f32(s2, l2, g); s3 = vmlaq_f32(s3, l3, g);
+                }
+                e0 = vrsqrteq_f32(s0); e1 = vrsqrteq_f32(s1); e2 = vrsqrteq_f32(s2); e3 = vrsqrteq_f32(s3);
+                e0 = vmulq_f32(e0, vrsqrtsq_f32(vmulq_f32(s0, e0), e0)); e1 = vmulq_f32(e1, vrsqrtsq_f32(vmulq_f32(s1, e1), e1));
+                e2 = vmulq_f32(e2, vrsqrtsq_f32(vmulq_f32(s2, e2), e2)); e3 = vmulq_f32(e3, vrsqrtsq_f32(vmulq_f32(s3, e3), e3));
+                e0 = vmulq_f32(e0, vrsqrtsq_f32(vmulq_f32(s0, e0), e0)); e1 = vmulq_f32(e1, vrsqrtsq_f32(vmulq_f32(s1, e1), e1));
+                e2 = vmulq_f32(e2, vrsqrtsq_f32(vmulq_f32(s2, e2), e2)); e3 = vmulq_f32(e3, vrsqrtsq_f32(vmulq_f32(s3, e3), e3));
+                v0 = vmulq_f32(vmulq_f32(vld1q_f32(xc), e0), sc);      v1 = vmulq_f32(vmulq_f32(vld1q_f32(xc + 4), e1), sc);
+                v2 = vmulq_f32(vmulq_f32(vld1q_f32(xc + 8), e2), sc);  v3 = vmulq_f32(vmulq_f32(vld1q_f32(xc + 12), e3), sc);
+                v0 = vminq_f32(vmaxq_f32(vsubq_f32(vaddq_f32(v0, m), m), lo), hi);
+                v1 = vminq_f32(vmaxq_f32(vsubq_f32(vaddq_f32(v1, m), m), lo), hi);
+                v2 = vminq_f32(vmaxq_f32(vsubq_f32(vaddq_f32(v2, m), m), lo), hi);
+                v3 = vminq_f32(vmaxq_f32(vsubq_f32(vaddq_f32(v3, m), m), lo), hi);
+                vst1_s8(q8,     vmovn_s16(vcombine_s16(vmovn_s32(vcvtq_s32_f32(v0)), vmovn_s32(vcvtq_s32_f32(v1)))));
+                vst1_s8(q8 + 8, vmovn_s16(vcombine_s16(vmovn_s32(vcvtq_s32_f32(v2)), vmovn_s32(vcvtq_s32_f32(v3)))));
+                for (n = 0; n &lt; GQ_BLOC; ++n) qb[n * 128 + c] = q8[n];
+                continue;
+            }
+#endif
+            {
+                float sm[GQ_BLOC];
+                for (n = 0; n &lt; np; ++n) sm[n] = beta[c];
+                for (kk = row[c]; kk &lt; row[c + 1]; ++kk) {
+                    const float *xi = x2 + col[kk] * GQ_BLOC;
+                    const float g = val[kk];
+                    for (n = 0; n &lt; np; ++n) sm[n] += xi[n] * g;
+                }
+                for (n = 0; n &lt; np; ++n) {
+                    float v = xc[n] * (1.0f / sqrtf(sm[n])) * inv[c];
+                    v = (v + ARRONDI_MAGIQUE) - ARRONDI_MAGIQUE;
+                    if (v &gt; 127.0f) v = 127.0f; else if (v &lt; -127.0f) v = -127.0f;
+                    qb[n * 128 + c] = (signed char)v;
+                }
+            }
+        }
+        ts += now_s() - t0; t0 = now_s();
+        for (n = 0; n &lt; np; ++n) {                       /* pixel p+n -&gt; position HWC bordee */
+            int y = (p + n) / H, x = (p + n) % H;
+            memcpy(a-&gt;ah + ((size_t)(y + 2) * P_ + x + 2) * 128, qb + n * 128, 128);
+        }
+        tf += now_s() - t0;
+    }
+    t_gq_copie[a-&gt;fil] += tc; t_gq_csr[a-&gt;fil] += ts; t_gq_fin[a-&gt;fil] += tf;
+}
+
+static void gdn_quant_rapide(const float *z, int H, int k, signed char *ah) {
+    gdnq_args_t a[NB_THREADS];
+    int t, n = noyaux_nb_fils, HW = H * H, P_ = H + 4, blocs = (HW + GQ_BLOC - 1) / GQ_BLOC;
+    double t0 = now_s();
+    memset(ah, 0, (size_t)P_ * P_ * 128);                  /* bords a zero */
+    if (n &gt; NB_THREADS) n = NB_THREADS;
+    if (n &lt; 1) n = 1;
+    if (n &gt; blocs) n = blocs;
+    for (t = 0; t &lt; n; ++t) {
+        a[t].z = z; a[t].H = H; a[t].k = k; a[t].ah = ah; a[t].fil = t;
+        a[t].p0 = GQ_BLOC * (blocs * t / n);
+        a[t].p1 = GQ_BLOC * (blocs * (t + 1) / n);
+        if (a[t].p1 &gt; HW) a[t].p1 = HW;
+    }
+    noyau_parallele(gdnq_tache, a, sizeof(gdnq_args_t), n);
+    t_gdn_acc += now_s() - t0;                            /* GDN et quantification ensemble */
+}
+
+/* Version exacte : GDN exact (noyau gdn_f32, racine et division exactes) puis quantification. */
+static void gdn_quant_exact(const float *z, int H, int k, signed char *ah) {
+    static float tmp[128 * 32 * 32];
+    int c, y, x, HW = H * H, P_ = H + 4;
+    const float *inv = INV_S + k * 128;
+    double t0 = now_s();
+    gdn_f32(z, 128, HW, GDN_ROW[k], GDN_COL[k], GDN_VAL[k], GDN_BETA[k], tmp);
+    memset(ah, 0, (size_t)P_ * P_ * 128);
+    for (y = 0; y &lt; H; y++)
+        for (x = 0; x &lt; H; x++) {
+            signed char *d = ah + ((size_t)(y + 2) * P_ + x + 2) * 128;
+            const float *src = tmp + (size_t)y * H + x;
+            for (c = 0; c &lt; 128; c++) {
+                float v = src[(size_t)c * HW] * inv[c];
+                v = (v + ARRONDI_MAGIQUE) - ARRONDI_MAGIQUE;
+                if (v &gt; 127.0f) v = 127.0f; else if (v &lt; -127.0f) v = -127.0f;
+                d[c] = (signed char)v;
+            }
+        }
+    t_gdn_acc += now_s() - t0;
+}
+
+/* Choix automatique au demarrage : la plus rapide des deux versions sur la machine (mesure sur la
+   couche la plus grosse). Le choix est fait une fois, avant tout encodage : B, C et D utilisent
+   la meme version, donc restent identiques bit a bit. */
+static void (*gdn_quant)(const float *, int, int, signed char *) = gdn_quant_exact;
+static double t_gdnq_rapide, t_gdnq_exact;
+static void choisir_gdn_quant(void) {
+    static float z[128 * 32 * 32];
+    static signed char ah[36 * 36 * 128 + 64];
+    int i, r;
+    double t;
+    for (i = 0; i &lt; 128 * 32 * 32; i++) z[i] = (float)((i * 37) % 101 - 50) * 0.01f;
+    t_gdnq_rapide = t_gdnq_exact = 1e9;
+    for (r = 0; r &lt; 3; r++) {
+        t = now_s(); gdn_quant_rapide(z, 32, 0, ah); t = now_s() - t; if (t &lt; t_gdnq_rapide) t_gdnq_rapide = t;
+        t = now_s(); gdn_quant_exact(z, 32, 0, ah);  t = now_s() - t; if (t &lt; t_gdnq_exact) t_gdnq_exact = t;
+    }
+    gdn_quant = t_gdnq_rapide &lt; t_gdnq_exact ? gdn_quant_rapide : gdn_quant_exact;
+}
+
+typedef struct { double conv0_gdn, convs, couche[3], conv0, gdn, quant; int nb_cpu, nb_fpga; } temps_t;
+
+/* Poids int8 au format HWC pour les tuiles CPU (reordonnes une fois au demarrage) */
+static signed char *W2H, *W4H, *W6H;
+/* Image en entiers 0..255 pour conv0 entier */
+static unsigned char PX[3 * 64 * 64];
+
+/* Codeur int8 (B, C ou D selon le mode) */
+static void encoder_int8(const float *img, float *y, int mode, temps_t *T) {
+    static float z0[128 * 32 * 32], z2[128 * 16 * 16], z4[128 * 8 * 8];
+    static signed char h1[36 * 36 * 128 + 64], h3[20 * 20 * 128 + 64], h5[12 * 12 * 128 + 64];
+    double t = now_s();
+    memset(T, 0, sizeof(*T));
+    t_gdn_acc = t_quant_acc = 0;
+    conv0_int16(PX, z0);                      /* conv0 en entiers (pixels 0..255, poids int16) */
+    T-&gt;conv0 = now_s() - t;
+    (void)img;
+    gdn_quant(z0, 32, 0, h1);                              T-&gt;conv0_gdn += now_s() - t; t = now_s();
+    conv_int8(h1, 32, W2H, 128, 128, SC2, B2, z2, mode, 1, &amp;T-&gt;nb_cpu, &amp;T-&gt;nb_fpga);
+    T-&gt;couche[0] = now_s() - t;                                 T-&gt;convs += now_s() - t; t = now_s();
+    gdn_quant(z2, 16, 1, h3);                              T-&gt;conv0_gdn += now_s() - t; t = now_s();
+    conv_int8(h3, 16, W4H, 128, 128, SC4, B4, z4, mode, 0, &amp;T-&gt;nb_cpu, &amp;T-&gt;nb_fpga);
+    T-&gt;couche[1] = now_s() - t;                                 T-&gt;convs += now_s() - t; t = now_s();
+    gdn_quant(z4, 8, 2, h5);                               T-&gt;conv0_gdn += now_s() - t; t = now_s();
+    conv_int8(h5, 8, W6H, NB_LATENTS, C6PAD, SC6, B6, y, mode, 0, &amp;T-&gt;nb_cpu, &amp;T-&gt;nb_fpga);
+    T-&gt;couche[2] = now_s() - t;                                 T-&gt;convs += now_s() - t;
+    T-&gt;gdn = t_gdn_acc; T-&gt;quant = t_quant_acc;
+}
+
+/* ------------------------------------------------------------------------- */
+/* Mode flux (E) : plusieurs images a la chaine, le FPGA travaille en continu  */
+/* Un fil dedie pilote les 2 accelerateurs : des que les activations h1 d&#x27;une image sont pretes,
+   il enchaine ses taches conv2 (image la plus ancienne d&#x27;abord), puis passe a l&#x27;image suivante.
+   Le fil principal enchaine, pour chaque image n :
+     b. conv0 + GDN de l&#x27;image n+1 (pendant que le FPGA fait conv2 de l&#x27;image n),
+     c. aide a finir conv2 de l&#x27;image n (2 fils CPU, taches prises par la fin),
+     d. GDN + conv4 + GDN + conv6 de l&#x27;image n (pendant que le FPGA commence l&#x27;image n+1).
+   Activations en double tampon (image paire / impaire). Le calcul de conv2 etant entier, chaque
+   image donne exactement le meme resultat que les modes B, C et D. */
+typedef struct {
+    couche_t L;                  /* conv2 de l&#x27;image : 2 listes (une par accelerateur) de 16 taches */
+    int publiee, faites, image;
+} job_t;
+
+static job_t jobs[2];
+static pthread_mutex_t flux_m = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t flux_c = PTHREAD_COND_INITIALIZER;
+static int flux_fin;
+static int flux_taches_fpga, flux_taches_cpu;
+/* Taches de conv2 reservees au CPU dans chaque liste (variable d&#x27;environnement PART_CPU, fraction
+   0..1 des taches de chaque image). 0 (defaut) : repartition entierement dynamique, le premier
+   executant libre prend la tache suivante (FPGA par le debut, CPU par la fin). */
+static int flux_reserve_cpu;
+
+/* Plus ancienne image publiee dont la liste de l&#x27;accelerateur a contient encore des taches */
+static job_t *choisir_job(int a, int *t_out) {
+    job_t *best = NULL;
+    int i, t;
+    pthread_mutex_lock(&amp;flux_m);
+    for (i = 0; i &lt; 2; i++)
+        if (jobs[i].publiee &amp;&amp; jobs[i].L.debut[a] &lt; jobs[i].L.fin[a] - flux_reserve_cpu
+            &amp;&amp; (!best || jobs[i].image &lt; best-&gt;image))
+            best = &amp;jobs[i];
+    pthread_mutex_unlock(&amp;flux_m);
+    if (!best) return NULL;
+    pthread_mutex_lock(&amp;best-&gt;L.verrou);
+    if (best-&gt;L.debut[a] &lt; best-&gt;L.fin[a] - flux_reserve_cpu) { t = best-&gt;L.debut[a]++; best-&gt;L.taches_fpga++; }
+    else t = -1;
+    pthread_mutex_unlock(&amp;best-&gt;L.verrou);
+    if (t &lt; 0) return NULL;
+    *t_out = t;
+    return best;
+}
+static int job_disponible(void) {                 /* appele sous flux_m */
+    int i, a;
+    for (i = 0; i &lt; 2; i++)
+        if (jobs[i].publiee)
+            for (a = 0; a &lt; NB_ACC; a++) if (jobs[i].L.debut[a] &lt; jobs[i].L.fin[a] - flux_reserve_cpu) return 1;
+    return 0;
+}
+static void tache_finie(job_t *j, int fpga) {
+    pthread_mutex_lock(&amp;flux_m);
+    j-&gt;faites++;
+    if (fpga) flux_taches_fpga++; else flux_taches_cpu++;
+    pthread_cond_broadcast(&amp;flux_c);
+    pthread_mutex_unlock(&amp;flux_m);
+}
+
+static void *fil_fpga_flux(void *arg) {
+    int actif[NB_ACC] = {0}, tache[NB_ACC], a;
+    job_t *jt[NB_ACC] = {0};
+    (void)arg;
+    for (;;) {
+        int n = 0;
+        for (a = 0; a &lt; NB_ACC; a++)
+            if (!actif[a]) {
+                jt[a] = choisir_job(a, &amp;tache[a]);
+                if (jt[a]) { lancer_fpga(&amp;jt[a]-&gt;L, a, tache[a]); actif[a] = 1; }
+            }
+        for (a = 0; a &lt; NB_ACC; a++) n += actif[a];
+        if (n == 0) {                              /* rien a faire : attendre une image ou la fin */
+            pthread_mutex_lock(&amp;flux_m);
+            while (!flux_fin &amp;&amp; !job_disponible()) pthread_cond_wait(&amp;flux_c, &amp;flux_m);
+            if (flux_fin &amp;&amp; !job_disponible()) { pthread_mutex_unlock(&amp;flux_m); break; }
+            pthread_mutex_unlock(&amp;flux_m);
+            continue;
+        }
+        for (a = 0; a &lt; NB_ACC; a++)
+            if (actif[a]) {
+                attendre_fpga(a);
+                ranger_fpga(&amp;jt[a]-&gt;L, a, tache[a]);
+                actif[a] = 0;
+                tache_finie(jt[a], 1);
+            }
+    }
+    return NULL;
+}
+
+static void *aide_cpu_flux(void *arg) {
+    job_t *j = (job_t *)arg;
+    couche_t *L = &amp;j-&gt;L;
+    int acc[TO * OT * OT], a, t, g0, s, i;
+    while (prendre_fin(L, &amp;a, &amp;t, 0)) {
+        const signed char *x;
+        tache_vers_gs(L, a, t, &amp;g0, &amp;s);
+        x = L-&gt;ah + ((size_t)(2 * OT * (s / L-&gt;nt)) * L-&gt;P_ + 2 * OT * (s % L-&gt;nt)) * CIN;
+        for (i = 0; i &lt; L-&gt;gpt; i++) {
+            tuile_cpu(x, L-&gt;P_, L-&gt;wh + (size_t)(g0 + i) * TO * 25 * CIN, acc);
+            ranger(L, g0 + i, s, acc);
+        }
+        tache_finie(j, 0);
+    }
+    return NULL;
+}
+
+static void publier_job(int image, const signed char *h1, float *z2) {
+    job_t *j = &amp;jobs[image &amp; 1];
+    couche_t *L = &amp;j-&gt;L;
+    int a;
+    pthread_mutex_lock(&amp;flux_m);
+    L-&gt;ah = h1; L-&gt;P_ = 36; L-&gt;wh = W2H; L-&gt;cout = 128; L-&gt;scale = SC2; L-&gt;bias = B2; L-&gt;z = z2;
+    L-&gt;OH = 16; L-&gt;nt = 4; L-&gt;nt2 = 16; L-&gt;nlist = NB_ACC; L-&gt;gpt = CA / TO; L-&gt;par_liste = 16;
+    for (a = 0; a &lt; NB_ACC; a++) { L-&gt;debut[a] = 0; L-&gt;fin[a] = L-&gt;par_liste; }
+    L-&gt;taches_cpu = L-&gt;taches_fpga = 0; L-&gt;mode = MODE_FPGA; L-&gt;nb_fils_cpu = 0;
+    j-&gt;faites = 0; j-&gt;image = image; j-&gt;publiee = 1;
+    pthread_cond_broadcast(&amp;flux_c);
+    pthread_mutex_unlock(&amp;flux_m);
+}
+
+/* Encode n images (pixels 0..255, 3x64x64 chacune) a la chaine ; y : n x (NB_LATENTS*16) */
+static double encoder_flux(const unsigned char *const *px, int n, float *y, int *tf, int *tc) {
+    static signed char h1[2][36 * 36 * 128 + 64], h3[20 * 20 * 128 + 64], h5[12 * 12 * 128 + 64];
+    static float z0[128 * 32 * 32], z2[2][128 * 16 * 16], z4[128 * 8 * 8];
+    pthread_t th_fpga, th[NB_TRAVAILLEURS];
+    pthread_attr_t at;
+    struct sched_param sp;
+    int i, k, nth, cpu_dummy = 0, fpga_dummy = 0;
+    double t0 = now_s();
+
+    memset(jobs, 0, sizeof(jobs));
+    {
+        const char *e = getenv(&quot;PART_CPU&quot;);
+        double f = e ? atof(e) : 0.0;
+        if (f &lt; 0) f = 0;
+        if (f &gt; 1) f = 1;
+        flux_reserve_cpu = (int)(f * 16 + 0.5);            /* 16 taches par liste */
+    }
+    pthread_mutex_init(&amp;jobs[0].L.verrou, NULL); pthread_mutex_init(&amp;jobs[1].L.verrou, NULL);
+    flux_fin = 0; flux_taches_fpga = flux_taches_cpu = 0;
+    /* fil FPGA en priorite temps reel si possible (root), sinon priorite normale */
+    pthread_attr_init(&amp;at);
+    pthread_attr_setinheritsched(&amp;at, PTHREAD_EXPLICIT_SCHED);
+    pthread_attr_setschedpolicy(&amp;at, SCHED_FIFO);
+    sp.sched_priority = 10;
+    pthread_attr_setschedparam(&amp;at, &amp;sp);
+    if (pthread_create(&amp;th_fpga, &amp;at, fil_fpga_flux, NULL) != 0)
+        pthread_create(&amp;th_fpga, NULL, fil_fpga_flux, NULL);
+    pthread_attr_destroy(&amp;at);
+
+    conv0_int16(px[0], z0);                                         /* image 0 : conv0 + GDN */
+    gdn_quant(z0, 32, 0, h1[0]);
+    publier_job(0, h1[0], z2[0]);
+    for (i = 0; i &lt; n; i++) {
+        job_t *j = &amp;jobs[i &amp; 1];
+        if (i + 1 &lt; n) {                                            /* b. image suivante */
+            conv0_int16(px[i + 1], z0);
+            gdn_quant(z0, 32, 0, h1[(i + 1) &amp; 1]);
+        }
+        /* c. aider a finir conv2 de l&#x27;image i */
+        for (nth = 0; nth &lt; nb_travailleurs &amp;&amp; nth &lt; NB_TRAVAILLEURS; nth++)
+            if (pthread_create(&amp;th[nth], NULL, aide_cpu_flux, j) != 0) break;
+        if (nth == 0) aide_cpu_flux(j);
+        for (k = 0; k &lt; nth; k++) pthread_join(th[k], NULL);
+        pthread_mutex_lock(&amp;flux_m);
+        while (j-&gt;faites &lt; NB_ACC * 16) pthread_cond_wait(&amp;flux_c, &amp;flux_m);   /* taches FPGA en cours */
+        j-&gt;publiee = 0;
+        pthread_mutex_unlock(&amp;flux_m);
+        if (i + 1 &lt; n) publier_job(i + 1, h1[(i + 1) &amp; 1], z2[(i + 1) &amp; 1]);
+        /* d. fin de l&#x27;image i (CPU), pendant que le FPGA commence l&#x27;image i+1 */
+        gdn_quant(z2[i &amp; 1], 16, 1, h3);
+        conv_int8(h3, 16, W4H, 128, 128, SC4, B4, z4, MODE_CPU, 0, &amp;cpu_dummy, &amp;fpga_dummy);
+        gdn_quant(z4, 8, 2, h5);
+        conv_int8(h5, 8, W6H, NB_LATENTS, C6PAD, SC6, B6, y + (size_t)i * NB_LATENTS * 16, MODE_CPU, 0,
+                  &amp;cpu_dummy, &amp;fpga_dummy);
+    }
+    pthread_mutex_lock(&amp;flux_m);
+    flux_fin = 1;
+    pthread_cond_broadcast(&amp;flux_c);
+    pthread_mutex_unlock(&amp;flux_m);
+    pthread_join(th_fpga, NULL);
+    *tf = flux_taches_fpga * (CA / TO); *tc = flux_taches_cpu * (CA / TO);   /* en tuiles de 16 canaux */
+    return now_s() - t0;
+}
+
+/* Codeur flottant (A) : exactement l&#x27;export Acetone (memes noyaux, meme ordre des calculs) */
+static double t_gdn_exact;                      /* GDN exact du mode A (diagnostic) */
+static double encoder_float(const float *img, float *y) {
+    static float z[128 * 32 * 32], g[128 * 32 * 32];
+    double t = now_s(), u;
+    conv_f32(img, 3, 64, 64, W0, B0, z, 128, 32, 32, 5, 2, 2);
+    u = now_s(); gdn_f32(z, 128, 32 * 32, GDN_ROW[0], GDN_COL[0], GDN_VAL[0], GDN_BETA[0], g); t_gdn_exact += now_s() - u;
+    conv_f32(g, 128, 32, 32, W2F, B2, z, 128, 16, 16, 5, 2, 2);
+    u = now_s(); gdn_f32(z, 128, 16 * 16, GDN_ROW[1], GDN_COL[1], GDN_VAL[1], GDN_BETA[1], g); t_gdn_exact += now_s() - u;
+    conv_f32(g, 128, 16, 16, W4F, B4, z, 128, 8, 8, 5, 2, 2);
+    u = now_s(); gdn_f32(z, 128, 8 * 8, GDN_ROW[2], GDN_COL[2], GDN_VAL[2], GDN_BETA[2], g); t_gdn_exact += now_s() - u;
+    conv_f32(g, 128, 8, 8, W6F, B6, y, NB_LATENTS, 4, 4, 5, 2, 2);
+    return now_s() - t;
+}
+
+#define N_Y (NB_LATENTS * 16)
+
+static int compter_ecarts(const float *a, const float *b, float *emax) {
+    int i, d = 0; float e = 0;
+    for (i = 0; i &lt; N_Y; i++) {
+        float x = fabsf(a[i] - b[i]);
+        if (x &gt; e) e = x;
+        if (rintf(a[i] - MEDIANES[i / 16]) != rintf(b[i] - MEDIANES[i / 16])) d++;   /* symboles */
+    }
+    *emax = e;
+    return d;
+}
+
+static void afficher(const char *nom, const temps_t *T, double total) {
+    printf(&quot;%-34s : %7.1f ms  (conv0+GDN %6.1f ms | conv2/4/6 %6.1f ms, tuiles CPU %3d / FPGA %3d)\n&quot;,
+           nom, 1e3 * total, 1e3 * T-&gt;conv0_gdn, 1e3 * T-&gt;convs, T-&gt;nb_cpu, T-&gt;nb_fpga);
+}
+
+/* ./locod-cpu --flux image1.png image2.png ... : toutes les images a la chaine (mode E),
+   latents ecrits a la suite dans latents_flux.bin (53x4x4 float32 par image, dans l&#x27;ordre). */
+/* Poids de conv2 dans les 2 accelerateurs (64 canaux chacun), charges une seule fois.
+   C&#x27;est le seul endroit ou les accelerateurs sont declares a LoCod. */
+static double t_charge_poids;
+static int charger_poids_fpga(void) {
+    int i;
+    double t;
+    memset(P, 0, sizeof(P));
+    for (i = 0; i &lt; NB_ACC; i++) {
+        P[i].charger_poids = 1;
+        memcpy(P[i].w, W2H + (size_t)i * CA * 25 * CIN, sizeof(P[i].w));
+    }
+#ifndef SANS_LOCOD
+    if (init_locod(2) != 0) { printf(&quot;echec de l&#x27;initialisation LoCod\n&quot;); return 1; }
+    t = now_s();
+    FPGA(conv2_fpga_0, &amp;P[0], &amp;R[0], 0);
+    FPGA(conv2_fpga_1, &amp;P[1], &amp;R[1], 1);
+    wait_accelerator(&amp;R[0], 0); wait_accelerator(&amp;R[1], 1);
+    t_charge_poids = now_s() - t;
+#else
+    t = now_s();
+    for (i = 0; i &lt; NB_ACC; i++) ACCEL[i](&amp;P[i], &amp;R[i]);
+    t_charge_poids = now_s() - t;
+#endif
+    return 0;
+}
+static int main_flux(int n, char **noms) {
+    static float img[3 * 64 * 64];
+    unsigned char **pxs = (unsigned char **)malloc(sizeof(unsigned char *) * n);
+    float *y = (float *)malloc(sizeof(float) * (size_t)n * NB_LATENTS * 16);
+    int i, k, tf, tc;
+    double t;
+    FILE *f;
+    if (!pxs || !y) { printf(&quot;memoire insuffisante\n&quot;); return 1; }
+    for (i = 0; i &lt; n; i++) {
+        pxs[i] = (unsigned char *)malloc(3 * 64 * 64);
+        if (!pxs[i] || lire_image(noms[i], img) != 0) return 1;
+        for (k = 0; k &lt; 3 * 64 * 64; k++) {
+            float v = rintf(img[k] * 255.0f);
+            pxs[i][k] = (unsigned char)(v &lt; 0 ? 0 : v &gt; 255 ? 255 : v);
+        }
+    }
+    if (charger_poids_fpga() != 0) return 1;
+    t = encoder_flux((const unsigned char *const *)pxs, n, y, &amp;tf, &amp;tc);
+    printf(&quot;flux de %d images : %.1f ms au total, %.1f ms par image (tuiles conv2 CPU %d / FPGA %d, PART_CPU %s)\n&quot;,
+           n, 1e3 * t, 1e3 * t / n, tc, tf, getenv(&quot;PART_CPU&quot;) ? getenv(&quot;PART_CPU&quot;) : &quot;dynamique&quot;);
+#ifndef SANS_LOCOD
+    deinit_locod();
+#endif
+    f = fopen(&quot;latents_flux.bin&quot;, &quot;wb&quot;);
+    if (!f || fwrite(y, sizeof(float), (size_t)n * NB_LATENTS * 16, f) != (size_t)n * NB_LATENTS * 16) {
+        printf(&quot;ecriture de latents_flux.bin impossible\n&quot;); return 1;
+    }
+    fclose(f);
+    printf(&quot;latents (%d x %dx4x4 float32) ecrits dans latents_flux.bin\n&quot;, n, NB_LATENTS);
+    return 0;
+}
+
+#define N_FLUX 16
+int main(int argc, char **argv) {
+    static float img[3 * 64 * 64], y_float[N_Y], y_cpu[N_Y], y_fpga[N_Y], y_mixte[N_Y], y_tmp[N_Y];
+    const char *sortie = argc &gt; 2 ? argv[2] : &quot;latents.bin&quot;;
+    int image_test = argc &lt; 2, ok = 1, d, i;
+    float e;
+    double t, tA1, tB1, prep, att, tuile_cpu_moy, tuile_fpga_moy, fpga_un = 0, fpga_deux = 0, t_charge = 0, tA_gdn = 0, gq_copie, gq_csr, gq_fin;
+    temps_t T, TB, TC, TB1;
+    FILE *f;
+
+    W2H = vers_hwc(W2Q, 128); W4H = vers_hwc(W4Q, 128); W6H = vers_hwc(W6Q, C6PAD);
+    choisir_gdn_quant();
+    if (argc &gt; 2 &amp;&amp; strcmp(argv[1], &quot;--flux&quot;) == 0) return main_flux(argc - 2, argv + 2);
+    if (image_test) {
+        for (i = 0; i &lt; 3 * 64 * 64; i++) img[i] = IMG_TEST[i] / 255.0f;
+        printf(&quot;Image de test integree (%s)\n&quot;, NOM_IMG_TEST);
+    } else if (lire_image(argv[1], img) != 0) return 1;
+    for (i = 0; i &lt; 3 * 64 * 64; i++) {              /* pixels entiers pour conv0 entier */
+        float v = rintf(img[i] * 255.0f);
+        PX[i] = (unsigned char)(v &lt; 0 ? 0 : v &gt; 255 ? 255 : v);
+    }
+
+    /* A. tout flottant sur le CPU (reference : export Aidge / Acetone) */
+    t_gdn_exact = 0;
+    t = encoder_float(img, y_float);
+    tA_gdn = t_gdn_exact;
+    printf(&quot;%-34s : %7.1f ms\n&quot;, &quot;A. flottant, tout CPU (= Aidge)&quot;, 1e3 * t);
+
+    /* B. int8, convolutions sur le CPU seul */
+    memset(t_gq_copie, 0, sizeof(t_gq_copie)); memset(t_gq_csr, 0, sizeof(t_gq_csr)); memset(t_gq_fin, 0, sizeof(t_gq_fin));
+    t = now_s(); encoder_int8(img, y_cpu, MODE_CPU, &amp;TB); t = now_s() - t;
+    gq_copie = t_gq_copie[0]; gq_csr = t_gq_csr[0]; gq_fin = t_gq_fin[0];
+    afficher(&quot;B. int8, convolutions CPU seul&quot;, &amp;TB, t);
+
+    if (charger_poids_fpga() != 0) return 1;
+    t_charge = t_charge_poids;
+    tuile_cpu_moy = nb_mes_cpu ? somme_cpu / nb_mes_cpu : 0;
+    /* C. int8, conv2 sur le FPGA seul */
+    t_prep_fpga = t_attente_fpga = 0; somme_fpga = 0; nb_mes_fpga = 0;
+    t = now_s(); encoder_int8(img, y_fpga, MODE_FPGA, &amp;TC); t = now_s() - t;
+    prep = t_prep_fpga; att = t_attente_fpga;
+    tuile_fpga_moy = nb_mes_fpga ? somme_fpga / nb_mes_fpga : 0;
+    afficher(&quot;C. int8, conv2 sur FPGA seul&quot;, &amp;TC, t);
+    /* D. int8, convolutions FPGA + CPU */
+    t = now_s(); encoder_int8(img, y_mixte, MODE_MIXTE, &amp;T); t = now_s() - t;
+    afficher(&quot;D. int8, conv2 sur FPGA + CPU&quot;, &amp;T, t);
+
+    /* E. flux de N_FLUX images (ici la meme image) : le FPGA travaille en continu */
+    {
+        static float y_flux[N_FLUX * N_Y];
+        const unsigned char *pxs[N_FLUX];
+        int tf, tc, same = 1;
+        for (i = 0; i &lt; N_FLUX; i++) pxs[i] = PX;
+        t = encoder_flux(pxs, N_FLUX, y_flux, &amp;tf, &amp;tc);
+        for (i = 0; i &lt; N_FLUX; i++) if (memcmp(y_flux + (size_t)i * N_Y, y_mixte, sizeof(y_mixte)) != 0) same = 0;
+        printf(&quot;%-34s : %7.1f ms par image (%d images a la chaine, tuiles conv2 CPU %d / FPGA %d, PART_CPU %s)\n&quot;,
+               &quot;E. int8, flux, FPGA en continu&quot;, 1e3 * t / N_FLUX, N_FLUX, tc, tf,
+               getenv(&quot;PART_CPU&quot;) ? getenv(&quot;PART_CPU&quot;) : &quot;dynamique&quot;);
+        printf(&quot;E : resultats identiques a D pour les %d images : %s\n&quot;, N_FLUX, same ? &quot;OUI&quot; : &quot;NON&quot;);
+        ok = ok &amp;&amp; same;
+    }
+    /* Diagnostic : coeurs, passage a l&#x27;echelle sur 2 fils, detail du FPGA */
+    banc_fpga(&amp;fpga_un, &amp;fpga_deux);
+    noyaux_nb_fils = 1; nb_travailleurs = 1;
+    tA1 = encoder_float(img, y_tmp);
+    tB1 = now_s(); encoder_int8(img, y_tmp, MODE_CPU, &amp;TB1); tB1 = now_s() - tB1;
+    noyaux_nb_fils = NB_THREADS; nb_travailleurs = NB_TRAVAILLEURS;
+#ifndef SANS_LOCOD
+    deinit_locod();
+#endif
+    printf(&quot;--- Diagnostic\n&quot;);
+    printf(&quot;coeurs en ligne : %ld | fils : noyaux %d, tuiles CPU %d\n&quot;,
+           sysconf(_SC_NPROCESSORS_ONLN), NB_THREADS, NB_TRAVAILLEURS);
+    printf(&quot;A sur 1 fil : %.1f ms | B sur 1 fil : %.1f ms (conv0+GDN %.1f, conv2/4/6 %.1f)\n&quot;,
+           1e3 * tA1, 1e3 * tB1, 1e3 * TB1.conv0_gdn, 1e3 * TB1.convs);
+    printf(&quot;conv2/conv4/conv6 : B %.1f/%.1f/%.1f ms | C %.1f/%.1f/%.1f ms | D %.1f/%.1f/%.1f ms\n&quot;,
+           1e3 * TB.couche[0], 1e3 * TB.couche[1], 1e3 * TB.couche[2],
+           1e3 * TC.couche[0], 1e3 * TC.couche[1], 1e3 * TC.couche[2],
+           1e3 * T.couche[0], 1e3 * T.couche[1], 1e3 * T.couche[2]);
+    printf(&quot;C : preparation et copie des tuiles par le CPU %.1f ms, attente du FPGA %.1f ms\n&quot;,
+           1e3 * prep, 1e3 * att);
+    printf(&quot;B : conv0 %.1f ms, GDN + quantification %.1f ms (GDN exact du mode A : %.1f ms)\n&quot;,
+           1e3 * TB.conv0, 1e3 * TB.gdn, 1e3 * tA_gdn);
+    printf(&quot;GDN rapide (B, fil 0, 3 couches) : copie + carres %.1f ms | sommes creuses + 1/sqrt + quantification %.1f ms | rangement HWC %.1f ms\n&quot;,
+           1e3 * gq_copie, 1e3 * gq_csr, 1e3 * gq_fin);
+    printf(&quot;GDN + quantification, couche 1 : version rapide (1/sqrt NEON) %.2f ms | version exacte %.2f ms -&gt; %s retenue\n&quot;,
+           1e3 * t_gdnq_rapide, 1e3 * t_gdnq_exact, gdn_quant == gdn_quant_rapide ? &quot;rapide&quot; : &quot;exacte&quot;);
+    printf(&quot;duree d&#x27;une tache de 64 canaux : CPU %.2f ms par fil (B) | FPGA %.2f ms par accelerateur, 2 en parallele (C)\n&quot;,
+           1e3 * tuile_cpu_moy, 1e3 * tuile_fpga_moy);
+    printf(&quot;chargement des poids de conv2 dans le FPGA (une fois) : %.1f ms\n&quot;, 1e3 * t_charge);
+    printf(&quot;banc FPGA (conv2, tache de 64 canaux) : 1 accelerateur seul %.2f ms | 2 accelerateurs ensemble %.2f ms pour 2 taches\n&quot;,
+           1e3 * fpga_un, 1e3 * fpga_deux);
+    printf(&quot;---\n&quot;);
+
+    /* Verifications */
+    {
+        int same = memcmp(y_cpu, y_fpga, sizeof(y_cpu)) == 0 &amp;&amp; memcmp(y_cpu, y_mixte, sizeof(y_cpu)) == 0;
+        printf(&quot;int8 : B, C et D identiques bit a bit : %s\n&quot;, same ? &quot;OUI&quot; : &quot;NON&quot;);
+        ok = ok &amp;&amp; same;
+    }
+    d = compter_ecarts(y_float, y_mixte, &amp;e);
+    printf(&quot;int8 / flottant : ecart max %.3f, symboles differents %d / %d\n&quot;, e, d, N_Y);
+    if (image_test) {
+        d = compter_ecarts(y_float, Y_FLOAT_REF, &amp;e);
+        printf(&quot;A / Python flottant : ecart max %.2e, symboles differents %d\n&quot;, e, d);
+        ok = ok &amp;&amp; d == 0;
+        d = compter_ecarts(y_mixte, Y_INT8_REF, &amp;e);
+        printf(&quot;D / Python int8     : ecart max %.2e, symboles differents %d\n&quot;, e, d);
+        ok = ok &amp;&amp; d &lt;= 2;     /* tolerance : arrondis flottants du GDN (Python / C) avant quantification */
+    }
+
+    f = fopen(sortie, &quot;wb&quot;);
+    if (!f || fwrite(y_mixte, sizeof(float), N_Y, f) != N_Y) { printf(&quot;ecriture de %s impossible\n&quot;, sortie); return 1; }
+    fclose(f);
+    printf(&quot;latents int8 (D) %dx4x4 ecrits dans %s (canaux actifs : voir canaux_latents.json)\n&quot;, NB_LATENTS, sortie);
+    printf(&quot;Verification : %s\n&quot;, ok ? &quot;OK&quot; : &quot;ERREUR&quot;);
+    return ok ? 0 : 1;
+}
+#endif //LOCOD_FPGA
+</pre>
+<h3>F.2 Noyaux flottants de l&#x27;export Acetone (repris dans le programme LoCod)</h3>
+<p><code>export_aidge/bmshj2018-factorized/noyaux_acetone/noyaux_ga.h</code> — 299 lignes. Abstraction vectorielle (V_*), exécution parallèle (noyau_parallele), convolution (conv_canal, conv_tache, conv_f32), GDN creux (gdn_tache, gdn_f32).</p>
+<pre class="src">/*
+ * Noyaux de calcul du codeur g_a (bmshj2018-factorized) pour l&#x27;export Aidge / Acetone.
+ * Cible : ARM Cortex-A9 (PYNQ-Z2, 2 coeurs, NEON) ; version C portable ailleurs (PC).
+ *
+ *  - conv_f32 : convolution KxK, pas S, remplissage P par des zeros (PaddedConv2D d&#x27;Aidge).
+ *  - gdn_f32  : GDN fusionne y = x / sqrt(beta + gamma * x^2), gamma creux (format CSR).
+ *
+ * Choix :
+ *  - NEON par intrinsics (arm_neon.h), SSE2 sur PC : vectorise meme en -O2 et sans
+ *    -ffast-math (c&#x27;est le cas dans locod.sh). VMLA NEON n&#x27;est pas fusionne, comme le VFP :
+ *  - chaque sortie recoit ses termes dans le MEME ORDRE qu&#x27;Aidge (biais, puis canal d&#x27;entree,
+ *    ligne et colonne du noyau) : resultat identique bit a bit a Aidge (sauf nombres
+ *    denormaux, que NEON met a zero ; jamais rencontre ici) ;
+ *  - l&#x27;entree est recopiee une fois, bordee de zeros : plus aucun test de bord dans les boucles ;
+ *  - chaque fil termine un bloc de 4 canaux de sortie sur TOUS les canaux d&#x27;entree avant de
+ *    passer au suivant : le bloc (4 x OH x OW float, 16 ko au plus) reste dans le cache L1.
+ *    (Parcourir d&#x27;abord les canaux d&#x27;entree obligeait a relire toutes les sorties 5 x CI fois :
+ *    sur Cortex-A9, ces sorties ne tenaient pas dans les caches et repartaient en DDR.) ;
+ *  - 4 canaux de sortie x 8 pixels a la fois (8 accumulateurs : couvre la latence de VMLA),
+ *    les 5 colonnes du noyau accumulees en registres ;
+ *  - NB_THREADS fils d&#x27;execution (pthreads, defaut 2 = les 2 coeurs du Zynq) se partagent les
+ *    canaux de sortie (convolution) ou les pixels (GDN). NB_THREADS=1 : pas de pthread.
+ *    noyaux_nb_fils permet d&#x27;en utiliser moins a l&#x27;execution (mesures).
+ *  - sqrt et division restent exactes (VFP), pour garder le bit a bit.
+ */
+#ifndef NOYAUX_GA_H
+#define NOYAUX_GA_H
+
+#include &lt;math.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+
+#ifndef NB_THREADS
+#define NB_THREADS 2
+#endif
+#if NB_THREADS &gt; 1
+#include &lt;pthread.h&gt;
+#endif
+/* Vecteurs de 4 float : NEON (ARM) ou SSE2 (PC x86-64). Multiplication puis addition, chacune
+   arrondie (non fusionnees) : exactement comme le calcul scalaire, donc bit a bit identique. */
+#if defined(__ARM_NEON) || defined(__ARM_NEON__)
+#include &lt;arm_neon.h&gt;
+#define NOYAUX_SIMD 1
+typedef float32x4_t v4f;
+#define V_LD(p)        vld1q_f32(p)
+#define V_ST(p, v)     vst1q_f32((p), (v))
+#define V_DUP(s)       vdupq_n_f32(s)
+#define V_MLA(a, v, s) vmlaq_n_f32((a), (v), (s))
+#define V_LD2(p)       vld2q_f32(p).val[0]            /* p[0], p[2], p[4], p[6] */
+#define V_LDDUP(p)     vld1q_dup_f32(p)               /* charge un scalaire directement en NEON */
+#define V_MLAV(a, v, w) vmlaq_f32((a), (v), (w))
+#elif defined(__SSE2__)
+#include &lt;emmintrin.h&gt;
+#define NOYAUX_SIMD 1
+typedef __m128 v4f;
+#define V_LD(p)        _mm_loadu_ps(p)
+#define V_ST(p, v)     _mm_storeu_ps((p), (v))
+#define V_DUP(s)       _mm_set1_ps(s)
+#define V_MLA(a, v, s) _mm_add_ps((a), _mm_mul_ps((v), _mm_set1_ps(s)))
+#define V_LD2(p)       _mm_shuffle_ps(_mm_loadu_ps(p), _mm_loadu_ps((p) + 4), _MM_SHUFFLE(2, 0, 2, 0))
+#define V_LDDUP(p)     _mm_load1_ps(p)
+#define V_MLAV(a, v, w) _mm_add_ps((a), _mm_mul_ps((v), (w)))
+#endif
+
+/* ------------------------------------------------------------------------- */
+/* Execution parallele : fn(arg_t) pour t = 0..NB_THREADS-1                   */
+/* ------------------------------------------------------------------------- */
+typedef void (*noyau_tache_t)(void *);
+static int noyaux_nb_fils = NB_THREADS;   /* nombre de fils utilises (1..NB_THREADS) */
+
+static void noyau_parallele(noyau_tache_t fn, void *args, size_t taille_arg, int n)
+{
+#if NB_THREADS &gt; 1
+    pthread_t th[NB_THREADS];
+    int ok[NB_THREADS];
+    int t;
+    for (t = 1; t &lt; n; ++t)
+        ok[t] = pthread_create(&amp;th[t], NULL, (void *(*)(void *))fn, (char *)args + t * taille_arg) == 0;
+    fn(args);
+    for (t = 1; t &lt; n; ++t) {
+        if (ok[t]) pthread_join(th[t], NULL);
+        else fn((char *)args + t * taille_arg);       /* creation impossible : calcul ici */
+    }
+#else
+    int t;
+    for (t = 0; t &lt; n; ++t) fn((char *)args + t * taille_arg);
+#endif
+}
+
+/* ------------------------------------------------------------------------- */
+/* Convolution KxK, pas S, remplissage P (zeros), NCHW, lot de 1             */
+/* ------------------------------------------------------------------------- */
+typedef struct {
+    const float *x; int CI, H, W;            /* x : entree DEJA bordee, [CI][H+2P][W+2P] */
+    const float *w; const float *b;
+    float *y; int C, OH, OW;
+    int K, S, P;
+    int c0, c1;                 /* canaux de sortie traites par ce fil */
+} conv_args_t;
+
+/* Ajoute la contribution du canal d&#x27;entree (deja borde, largeur WP) a nb canaux de sortie. */
+static void conv_canal(const conv_args_t *a, const float *xp, int WP, int i, int c, int nb)
+{
+    const int K = a-&gt;K, S = a-&gt;S, OH = a-&gt;OH, OW = a-&gt;OW, KK = K * K;
+    const float *wj[4];
+    int j, m, h, q, n;
+    for (j = 0; j &lt; 4; ++j) wj[j] = a-&gt;w + ((size_t)(c + (j &lt; nb ? j : 0)) * a-&gt;CI + i) * KK;
+
+    /* sorties traitees par paquets de 8 puis de 4 (8 = 2 x 4 : 8 accumulateurs independants
+       pour 4 canaux, ce qui couvre la latence de VMLA sur Cortex-A9) */
+    int n8 = 0, n4 = 0;
+#ifdef NOYAUX_SIMD
+    if (S == 1 || S == 2) {
+        int lu = (S == 2) ? 8 : 4;                    /* valeurs lues par paquet de 4 sorties */
+        while (n4 + 4 &lt;= OW &amp;&amp; S * n4 + (K - 1) + lu &lt;= WP) n4 += 4;
+        n8 = n4 - n4 % 8;
+    }
+#endif
+    (void)n8; (void)n4;
+    for (m = 0; m &lt; OH; ++m) {
+        float *yr[4];
+        for (j = 0; j &lt; 4; ++j) yr[j] = a-&gt;y + ((size_t)(c + (j &lt; nb ? j : 0)) * OH + m) * OW;
+        for (h = 0; h &lt; K; ++h) {
+            const float *xr = xp + (size_t)(m * S + h) * WP;
+            n = 0;
+#ifdef NOYAUX_SIMD
+#define V_X(nn) ((S == 2) ? V_LD2(xr + 2 * (nn) + q) : V_LD(xr + (nn) + q))
+            if (nb == 4) {
+                for (; n &lt; n8; n += 8) {
+                    v4f a0 = V_LD(yr[0] + n), a1 = V_LD(yr[1] + n), a2 = V_LD(yr[2] + n), a3 = V_LD(yr[3] + n);
+                    v4f b0 = V_LD(yr[0] + n + 4), b1 = V_LD(yr[1] + n + 4), b2 = V_LD(yr[2] + n + 4), b3 = V_LD(yr[3] + n + 4);
+                    for (q = 0; q &lt; K; ++q) {
+                        const v4f w0 = V_LDDUP(&amp;wj[0][h * K + q]), w1 = V_LDDUP(&amp;wj[1][h * K + q]);
+                        const v4f w2 = V_LDDUP(&amp;wj[2][h * K + q]), w3 = V_LDDUP(&amp;wj[3][h * K + q]);
+                        v4f u = V_X(n), v = V_X(n + 4);
+                        a0 = V_MLAV(a0, u, w0); a1 = V_MLAV(a1, u, w1); a2 = V_MLAV(a2, u, w2); a3 = V_MLAV(a3, u, w3);
+                        b0 = V_MLAV(b0, v, w0); b1 = V_MLAV(b1, v, w1); b2 = V_MLAV(b2, v, w2); b3 = V_MLAV(b3, v, w3);
+                    }
+                    V_ST(yr[0] + n, a0); V_ST(yr[1] + n, a1); V_ST(yr[2] + n, a2); V_ST(yr[3] + n, a3);
+                    V_ST(yr[0] + n + 4, b0); V_ST(yr[1] + n + 4, b1); V_ST(yr[2] + n + 4, b2); V_ST(yr[3] + n + 4, b3);
+                }
+                for (; n &lt; n4; n += 4) {
+                    v4f a0 = V_LD(yr[0] + n), a1 = V_LD(yr[1] + n), a2 = V_LD(yr[2] + n), a3 = V_LD(yr[3] + n);
+                    for (q = 0; q &lt; K; ++q) {
+                        v4f u = V_X(n);
+                        a0 = V_MLAV(a0, u, V_LDDUP(&amp;wj[0][h * K + q])); a1 = V_MLAV(a1, u, V_LDDUP(&amp;wj[1][h * K + q]));
+                        a2 = V_MLAV(a2, u, V_LDDUP(&amp;wj[2][h * K + q])); a3 = V_MLAV(a3, u, V_LDDUP(&amp;wj[3][h * K + q]));
+                    }
+                    V_ST(yr[0] + n, a0); V_ST(yr[1] + n, a1); V_ST(yr[2] + n, a2); V_ST(yr[3] + n, a3);
+                }
+            } else {
+                for (; n &lt; n4; n += 4)
+                    for (j = 0; j &lt; nb; ++j) {
+                        v4f aj = V_LD(yr[j] + n);
+                        for (q = 0; q &lt; K; ++q) aj = V_MLA(aj, V_X(n), wj[j][h * K + q]);
+                        V_ST(yr[j] + n, aj);
+                    }
+            }
+#undef V_X
+#endif
+            /* reste (ou tout, sans SIMD) : meme ordre des termes */
+            for (j = 0; j &lt; nb; ++j) {
+                const float *wr = wj[j] + h * K;
+                float *y = yr[j];
+                int nn;
+                for (nn = n; nn &lt; OW; ++nn) {
+                    float s = y[nn];
+                    const float *xs = xr + nn * S;
+                    for (q = 0; q &lt; K; ++q) s += wr[q] * xs[q];
+                    y[nn] = s;
+                }
+            }
+        }
+    }
+}
+
+static void conv_tache(void *arg)
+{
+    const conv_args_t *a = (const conv_args_t *)arg;
+    const int HP = a-&gt;H + 2 * a-&gt;P, WP = a-&gt;W + 2 * a-&gt;P;
+    int c, i, r, nb;
+    for (c = a-&gt;c0; c &lt; a-&gt;c1; c += 4) {
+        nb = (a-&gt;c1 - c) &lt; 4 ? (a-&gt;c1 - c) : 4;
+        for (i = 0; i &lt; nb; ++i) {                          /* sortie = biais */
+            float *y = a-&gt;y + (size_t)(c + i) * a-&gt;OH * a-&gt;OW, b = a-&gt;b ? a-&gt;b[c + i] : 0.0f;
+            for (r = 0; r &lt; a-&gt;OH * a-&gt;OW; ++r) y[r] = b;
+        }
+        for (i = 0; i &lt; a-&gt;CI; ++i)                         /* bloc termine sur tous les canaux */
+            conv_canal(a, a-&gt;x + (size_t)i * HP * WP, WP, i, c, nb);
+    }
+}
+
+static void conv_f32(const float *x, int CI, int H, int W, const float *w, const float *b,
+                     float *y, int C, int OH, int OW, int K, int S, int P)
+{
+    conv_args_t a[NB_THREADS];
+    const int HP = H + 2 * P, WP = W + 2 * P;
+    int t, i, r, n = noyaux_nb_fils, blocs = (C + 3) / 4;
+    float *xp = (float *)calloc((size_t)CI * HP * WP + 8, sizeof(float));   /* +8 : lectures vld2 */
+    if (!xp) abort();
+    for (i = 0; i &lt; CI; ++i)                                /* entree bordee de P zeros */
+        for (r = 0; r &lt; H; ++r)
+            memcpy(xp + ((size_t)i * HP + r + P) * WP + P, x + ((size_t)i * H + r) * W, sizeof(float) * W);
+    if (n &gt; NB_THREADS) n = NB_THREADS;
+    if (n &lt; 1) n = 1;
+    if (n &gt; blocs) n = blocs;
+    for (t = 0; t &lt; n; ++t) {
+        conv_args_t v = { xp, CI, H, W, w, b, y, C, OH, OW, K, S, P, 0, 0 };
+        v.c0 = 4 * (blocs * t / n);
+        v.c1 = 4 * (blocs * (t + 1) / n);
+        if (v.c1 &gt; C) v.c1 = C;
+        a[t] = v;
+    }
+    noyau_parallele(conv_tache, a, sizeof(conv_args_t), n);
+    free(xp);
+}
+
+/* ------------------------------------------------------------------------- */
+/* GDN : out[c][p] = x[c][p] / sqrt(beta[c] + sum_i gamma[c][i] * x[i][p]^2) */
+/* gamma creux : ligne c = val[row[c] .. row[c+1]-1], colonnes col[...]      */
+/* ------------------------------------------------------------------------- */
+#define GDN_BLOC 32                    /* pixels traites ensemble (8 registres SIMD) */
+#define GDN_CMAX 256
+
+typedef struct {
+    const float *x; int C, HW;
+    const int *row; const unsigned short *col; const float *val; const float *beta;
+    float *out;
+    int p0, p1;                        /* pixels traites par ce fil */
+} gdn_args_t;
+
+static void gdn_tache(void *arg)
+{
+    const gdn_args_t *a = (const gdn_args_t *)arg;
+    static __thread float x2[GDN_CMAX * GDN_BLOC];
+    const int C = a-&gt;C, HW = a-&gt;HW;
+    int p, c, i, k, n;
+    for (p = a-&gt;p0; p &lt; a-&gt;p1; p += GDN_BLOC) {
+        int np = (a-&gt;p1 - p) &lt; GDN_BLOC ? (a-&gt;p1 - p) : GDN_BLOC;
+        for (i = 0; i &lt; C; ++i)                                 /* x^2 du bloc (Mul d&#x27;Aidge) */
+            for (n = 0; n &lt; np; ++n) {
+                float v = a-&gt;x[(size_t)i * HW + p + n];
+                x2[i * GDN_BLOC + n] = v * v;
+            }
+        for (c = 0; c &lt; C; ++c) {
+            float s[GDN_BLOC];
+            const float bc = a-&gt;beta[c];
+#ifdef NOYAUX_SIMD
+            if (np == GDN_BLOC) {
+                v4f s0 = V_DUP(bc), s1 = s0, s2 = s0, s3 = s0, s4 = s0, s5 = s0, s6 = s0, s7 = s0;
+                for (k = a-&gt;row[c]; k &lt; a-&gt;row[c + 1]; ++k) {
+                    const float *xi = x2 + a-&gt;col[k] * GDN_BLOC;
+                    const v4f g = V_LDDUP(&amp;a-&gt;val[k]);
+                    s0 = V_MLAV(s0, V_LD(xi), g);      s1 = V_MLAV(s1, V_LD(xi + 4), g);
+                    s2 = V_MLAV(s2, V_LD(xi + 8), g);  s3 = V_MLAV(s3, V_LD(xi + 12), g);
+                    s4 = V_MLAV(s4, V_LD(xi + 16), g); s5 = V_MLAV(s5, V_LD(xi + 20), g);
+                    s6 = V_MLAV(s6, V_LD(xi + 24), g); s7 = V_MLAV(s7, V_LD(xi + 28), g);
+                }
+                V_ST(s, s0); V_ST(s + 4, s1); V_ST(s + 8, s2); V_ST(s + 12, s3);
+                V_ST(s + 16, s4); V_ST(s + 20, s5); V_ST(s + 24, s6); V_ST(s + 28, s7);
+            } else
+#endif
+            {
+                for (n = 0; n &lt; np; ++n) s[n] = bc;
+                for (k = a-&gt;row[c]; k &lt; a-&gt;row[c + 1]; ++k) {
+                    const float *xi = x2 + a-&gt;col[k] * GDN_BLOC;
+                    const float g = a-&gt;val[k];
+                    for (n = 0; n &lt; np; ++n) s[n] += xi[n] * g;
+                }
+            }
+            for (n = 0; n &lt; np; ++n) {                          /* Sqrt puis Div d&#x27;Aidge */
+                size_t o = (size_t)c * HW + p + n;
+                a-&gt;out[o] = a-&gt;x[o] / sqrtf(s[n]);
+            }
+        }
+    }
+}
+
+static void gdn_f32(const float *x, int C, int HW, const int *row, const unsigned short *col,
+                    const float *val, const float *beta, float *out)
+{
+    gdn_args_t a[NB_THREADS];
+    int t, n = noyaux_nb_fils, blocs = (HW + GDN_BLOC - 1) / GDN_BLOC;
+    if (n &gt; NB_THREADS) n = NB_THREADS;
+    if (n &lt; 1) n = 1;
+    if (C &gt; GDN_CMAX) abort();                      /* tampon x2 trop petit : augmenter GDN_CMAX */
+    if (n &gt; blocs) n = blocs;
+    for (t = 0; t &lt; n; ++t) {
+        gdn_args_t v = { x, C, HW, row, col, val, beta, out, 0, 0 };
+        v.p0 = GDN_BLOC * (blocs * t / n);
+        v.p1 = GDN_BLOC * (blocs * (t + 1) / n);
+        if (v.p1 &gt; HW) v.p1 = HW;
+        a[t] = v;
+    }
+    noyau_parallele(gdn_tache, a, sizeof(gdn_args_t), n);
+}
+
+#endif /* NOYAUX_GA_H */
+</pre>
+<h3>F.3 Gabarit Acetone des convolutions</h3>
+<p><code>export_aidge/bmshj2018-factorized/noyaux_acetone/conv2d_rapide.jinja</code> — 15 lignes. Émet un appel à conv_f32 et refuse les configurations non gérées.</p>
+<pre class="src">{#- Conv2D / PaddedConv2D pour Aidge Export Acetone : appel du noyau conv_f32 de noyaux_ga.h
+    (NEON explicite sur Cortex-A9, 2 fils, bit a bit identique a Aidge). -#}
+{%- filter indent(width=4, first=False) %}
+// {{ name }} : Conv2D {{ kernel_dims[0] }}x{{ kernel_dims[1] }} pas {{ stride_dims[0] }}, {{ X.shape[1] }} -&gt; {{ Y.shape[1] }} canaux, {{ X.shape[-2] }}x{{ X.shape[-1] }} -&gt; {{ Y.shape[-2] }}x{{ Y.shape[-1] }} (noyaux_ga.h)
+{{ Y.ctype }} *{{ Y.name }} = ({{ Y.ctype }}*) (mem + {{ mem_info_offset[0] }});
+{%- if kernel_dims[0] != kernel_dims[1] or stride_dims[0] != stride_dims[1] or dilation_dims[0] != 1 or dilation_dims[1] != 1
+      or padding_dims[0] != padding_dims[1] or padding_dims[0] != padding_dims[2] or padding_dims[0] != padding_dims[3] or padding_value != 0 %}
+#error &quot;conv2d_rapide.jinja : noyau carre, pas egaux, dilatation 1 et remplissage symetrique par 0 seulement&quot;
+{%- endif %}
+conv_f32({{ X.name }}, {{ X.shape[1] }}, {{ X.shape[-2] }}, {{ X.shape[-1] }},
+         {{ W.name }}, {% if B is not none %}{{ B.name }}{% else %}NULL{% endif %},
+         {{ Y.name }}, {{ Y.shape[1] }}, {{ Y.shape[-2] }}, {{ Y.shape[-1] }},
+         {{ kernel_dims[0] }}, {{ stride_dims[0] }}, {{ padding_dims[0] }});
+{% endfilter %}
+</pre>
+<h3>F.4 Gabarit Acetone du méta-opérateur GDN</h3>
+<p><code>export_aidge/bmshj2018-factorized/noyaux_acetone/gdn.jinja</code> — 15 lignes. Émet les tableaux CSR et l&#x27;appel à gdn_f32.</p>
+<pre class="src">{#- Meta-operateur GDN (Mul -&gt; Conv2D 1x1 -&gt; Sqrt -&gt; Div, fusionne dans Aidge) pour Aidge Export
+    Acetone : appel du noyau gdn_f32 de noyaux_ga.h. Les coefficients gamma non nuls sont ecrits
+    ici au format CSR (calcules a la generation par le noeud d&#x27;export). -#}
+{%- filter indent(width=4, first=False) %}
+// {{ name }} : GDN fusionne, {{ X.shape[1] }} canaux, {{ X.shape[-2] }}x{{ X.shape[-1] }} pixels, gamma : {{ gdn_val|length }} non nuls sur {{ X.shape[1] * X.shape[1] }} (noyaux_ga.h)
+{{ Y.ctype }} *{{ Y.name }} = ({{ Y.ctype }}*) (mem + {{ mem_info_offset[0] }});
+{
+    static const int {{ name }}_row[{{ gdn_row|length }}] = { {{ gdn_row|join(&quot;,&quot;) }} };
+    static const unsigned short {{ name }}_col[{{ gdn_col|length }}] = { {{ gdn_col|join(&quot;,&quot;) }} };
+    static const float {{ name }}_val[{{ gdn_val|length }}] = { {{ gdn_val|join(&quot;,&quot;) }} };
+    gdn_f32({{ X.name }}, {{ X.shape[1] }}, {{ X.shape[-2] * X.shape[-1] }},
+            {{ name }}_row, {{ name }}_col, {{ name }}_val, {{ B.name }}, {{ Y.name }});
+}
+{% endfilter %}
+</pre>
+<h3>F.5 Optimisation Aidge et export Acetone</h3>
+<p><code>export_aidge/bmshj2018-factorized/optim_export_acetone.py</code> — 352 lignes. Fonctions dans l&#x27;ordre d&#x27;exécution : charger, elaguer_conv6, elaguer_gamma, fusionner_gdn, optimiser, executer_cpu, memoire_optimisee, GDNAcetone, main.</p>
+<pre class="src">&quot;&quot;&quot;Optimisation du codeur g_a de bmshj2018-factorized (ga.onnx) dans Aidge,
+puis export C avec Aidge Export Acetone.
+
+Lancement (Windows, depuis ce dossier) :
+    ..\\..\\py_env_aidge\\Scripts\\python.exe optim_export_acetone.py
+
+Optimisations appliquees dans Aidge (toutes sans perte sur les symboles transmis) :
+  1. Elagage des canaux latents morts de la derniere convolution (conv6) :
+     139 des 192 canaux ont des poids quasi nuls (somme |w| &lt; 0,1). Verifie avec
+     CompressAI sur les 1 248 images de test : leur symbole quantifie
+     round(y - mediane) vaut toujours 0. On ne calcule donc que les 53 canaux
+     actifs ; le sol remet la mediane dans les 139 autres (canaux_latents.json).
+  2. Nettoyage du graphe (Identity, constantes figees, repliement des constantes).
+  3. Pad + Conv fusionnes dans le meta-operateur PaddedConv2D (un seul noyau C).
+  4. Memoire : placement optimise des tenseurs intermediaires (reutilisation des
+     tampons) au lieu d&#x27;un tampon par tenseur.
+  5. GDN : coefficients gamma &lt;= 1e-6 mis a zero (70 % des gamma). Verifie avec
+     CompressAI sur les 1 248 images de test : 1 symbole different sur 3,8 millions
+     (niveau du bruit d&#x27;arrondi).
+  6. GDN fusionne en un meta-operateur (Mul -&gt; Conv2D 1x1 -&gt; Sqrt -&gt; Div) : un seul
+     passage par blocs de pixels, plus de tampons intermediaires x^2 et beta+gamma*x^2.
+  7. Noyaux C (noyaux_acetone/noyaux_ga.h) a la place des gabarits d&#x27;Acetone :
+     NEON explicite pour le Cortex-A9, 2 fils (pthreads), gamma creux, resultat
+     identique bit a bit a Aidge. Option --noyau-acetone : gabarits d&#x27;origine, sans
+     fusion du GDN (pour comparer).
+&quot;&quot;&quot;
+import json
+import shutil
+import sys
+from pathlib import Path
+
+import numpy as np
+import aidge_core as aic
+import aidge_onnx as aix
+import aidge_backend_cpu  # noqa: F401  (backend &quot;cpu&quot; pour la verification)
+import aidge_export_acetone as ace
+from aidge_export_acetone import ExportLibAcetone
+from aidge_export_acetone import operators as ace_ops
+from aidge_export_acetone.export_registry import ExportNodeAcetone
+
+ICI = Path(__file__).resolve().parent
+ONNX = ICI / &quot;ga.onnx&quot;
+SORTIE = ICI / &quot;export_ga_acetone_optim&quot;
+# NB : PaddedConv2D est garde tel quel. Deplier en Pad + Conv2D (aic.expand_metaops)
+# a ete essaye : le gabarit Pad d&#x27;Acetone 0.4 applique les marges aux axes N et C
+# en 4D (sortie fausse, ecart ~11) et le gain de temps etait negligeable.
+if &quot;--sortie&quot; in sys.argv:
+    SORTIE = Path(sys.argv[sys.argv.index(&quot;--sortie&quot;) + 1]).resolve()
+NOYAU_RAPIDE = &quot;--noyau-acetone&quot; not in sys.argv   # --noyau-acetone : gabarit Conv d&#x27;origine
+SEUIL_MORT = 0.1          # somme des |poids| d&#x27;un canal de sortie de conv6
+SEUIL_GAMMA = 1e-6        # coefficients gamma du GDN mis a zero en dessous
+NOYAUX = ICI / &quot;noyaux_acetone&quot;
+DIMS_ENTREE = [1, 3, 64, 64]
+
+# Medianes du modele d&#x27;entropie (CompressAI, qualite 3) pour les canaux morts :
+# fichier produit par l&#x27;etude CompressAI (verifie sur DataSet/test).
+ETUDE = ICI / &quot;canaux_morts_compressai.json&quot;
+
+
+def memoire_optimisee(scheduler, **kwargs):
+    &quot;&quot;&quot;generate_optimized_memory_info d&#x27;Aidge 0.10 renvoie des OCTETS, mais
+    scheduler_export d&#x27;Acetone 0.4 remultiplie pic et decalages par la taille du
+    type (4 octets en float32) : 4 fois trop de memoire. On divise ici par 4
+    pour que le resultat final soit juste.&quot;&quot;&quot;
+    pic, infos = aic.mem_info.generate_optimized_memory_info(scheduler, **kwargs)
+    pic = max(pic) if isinstance(pic, list) else pic
+    for k in infos:
+        for i in range(len(infos[k])):
+            assert infos[k][i][&quot;offset&quot;] % 4 == 0
+            infos[k][i][&quot;offset&quot;] //= 4
+    return -(-pic // 4), infos
+
+
+def charger():
+    model = aix.load_onnx(str(ONNX))
+    aic.remove_identity(model)
+    return model
+
+
+def noeud(model, nom):
+    return next(n for n in model.get_nodes() if n.name() == nom)
+
+
+def elaguer_conv6(model):
+    &quot;&quot;&quot;Garde seulement les canaux de sortie actifs de la derniere convolution.&quot;&quot;&quot;
+    conv = noeud(model, &quot;data_6_Conv&quot;)
+    w_prod, b_prod = conv.get_parent(1), conv.get_parent(2)
+    w = np.array(w_prod.get_operator().get_output(0))
+    b = np.array(b_prod.get_operator().get_output(0))
+    l1 = np.abs(w).reshape(w.shape[0], -1).sum(1)
+    actifs = np.where(l1 &gt;= SEUIL_MORT)[0]
+    morts = np.where(l1 &lt; SEUIL_MORT)[0]
+    w_prod.get_operator().set_output(0, aic.Tensor(np.ascontiguousarray(w[actifs])))
+    b_prod.get_operator().set_output(0, aic.Tensor(np.ascontiguousarray(b[actifs])))
+    # Le Conv2D interne du meta-operateur connait son nombre de canaux de sortie
+    for n in conv.get_operator().get_micro_graph().get_nodes():
+        if n.type() == &quot;Conv2D&quot; and hasattr(n.get_operator().attr, &quot;out_channels&quot;):
+            n.get_operator().attr.out_channels = len(actifs)
+    return actifs, morts, w.shape[0]
+
+
+def elaguer_gamma(model):
+    &quot;&quot;&quot;Met a zero les coefficients gamma du GDN &lt;= SEUIL_GAMMA. Renvoie (gardes, total).&quot;&quot;&quot;
+    gardes = total = 0
+    for k in (1, 3, 5):
+        prod = noeud(model, f&quot;data_{k}_gamma&quot;)
+        g = np.array(prod.get_operator().get_output(0)).copy()
+        g[g &lt;= SEUIL_GAMMA] = 0
+        prod.get_operator().set_output(0, aic.Tensor(np.ascontiguousarray(g)))
+        gardes += int((g != 0).sum()); total += g.size
+    return gardes, total
+
+
+def fusionner_gdn(model):
+    &quot;&quot;&quot;Mul -&gt; Conv2D 1x1 -&gt; Sqrt -&gt; Div  =&gt;  un meta-operateur GDN.&quot;&quot;&quot;
+    n = aic.fuse_to_metaops(model, &quot;Mul-&gt;Conv2D-&gt;Sqrt-0-1&gt;Div&quot;, &quot;GDN&quot;)
+    for nd in model.get_nodes():                     # noms requis par l&#x27;export
+        if nd.type() == &quot;GDN&quot; and nd.name() == &quot;&quot;:
+            nd.set_name(nd.get_parent(2).name().replace(&quot;_gamma&quot;, &quot;_GDN&quot;))
+    return n
+
+
+def optimiser(model, fusion=None):
+    fusion = NOYAU_RAPIDE if fusion is None else fusion
+    actifs, morts, nb_total = elaguer_conv6(model)
+    gardes, total = elaguer_gamma(model)
+    model.forward_dims(dims=[DIMS_ENTREE], allow_data_dependency=True)
+    aic.set_producers_constant(model) if hasattr(aic, &quot;set_producers_constant&quot;) else None
+    aic.constant_folding(model)
+    if fusion:
+        fusionner_gdn(model)
+    model.forward_dims(dims=[DIMS_ENTREE], allow_data_dependency=True)
+    optimiser.gamma = (gardes, total)
+    return actifs, morts, nb_total
+
+
+@ExportLibAcetone.register_metaop(&quot;GDN&quot;, &quot;Mul-&gt;Conv2D-&gt;Sqrt-0-1&gt;Div&quot;,
+                                  aic.ImplSpec(aic.IOSpec(aic.dtype.float32)))
+class GDNAcetone(ExportNodeAcetone):
+    &quot;&quot;&quot;Export du meta-operateur GDN : noyau gdn_f32 de noyaux_ga.h, gamma au format CSR.&quot;&quot;&quot;
+    forward_template = NOYAUX / &quot;gdn.jinja&quot;
+    include_list = [&quot;noyaux_ga.h&quot;]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        g = np.array(self.node.get_parent(2).get_operator().get_output(0)).reshape(
+            self.node.get_parent(3).get_operator().get_output(0).dims[0], -1)
+        row, col, val = [0], [], []
+        for c in range(g.shape[0]):
+            nz = np.nonzero(g[c])[0]
+            col += [int(i) for i in nz]
+            val += [float(np.float32(g[c, i])).hex() + &quot;f&quot; for i in nz]
+            row.append(len(col))
+        self.attributes[&quot;gdn_row&quot;], self.attributes[&quot;gdn_col&quot;], self.attributes[&quot;gdn_val&quot;] = row, col, val
+        self.register_tensors({
+            &quot;X&quot;: self.get_tensor_fragment(0, is_input=True),   # x (entree du Mul)
+            &quot;B&quot;: self.get_tensor_fragment(3, is_input=True),   # beta
+            &quot;Y&quot;: self.get_tensor_fragment(0, is_input=False),
+        })
+
+
+def executer_cpu(model, x):
+    model.set_backend(&quot;cpu&quot;)
+    model.set_datatype(aic.dtype.float32)
+    model.forward_dims(dims=[list(x.shape)], allow_data_dependency=True)
+    s = aic.SequentialScheduler(model)
+    s.generate_scheduling()
+    s.forward(data=[aic.Tensor(x)])
+    out = list(model.get_output_nodes())[0]
+    return np.array(out.get_operator().get_output(0)).copy()
+
+
+def stats(model, titre):
+    types = {}
+    for n in model.get_nodes():
+        types[n.type()] = types.get(n.type(), 0) + 1
+    nb_param = 0
+    for n in model.get_nodes():
+        if n.type() == &quot;Producer&quot;:
+            nb_param += np.array(n.get_operator().get_output(0)).size
+    print(f&quot;{titre} : {sum(v for k, v in types.items() if k != &#x27;Producer&#x27;)} noeuds de calcul,&quot;
+          f&quot; {nb_param} parametres ({nb_param * 4 / 1e6:.2f} Mo en float32) ; {types}&quot;)
+    return nb_param
+
+
+def main():
+    # ---- 1. Modele d&#x27;origine (reference) -----------------------------------
+    ref = charger()
+    print(&quot;Couverture native Aidge :&quot;, aix.has_native_coverage(ref))
+    p0 = stats(ref, &quot;Origine&quot;)
+
+    # ---- 2. Modele optimise -------------------------------------------------
+    opt = charger()
+    actifs, morts, nb_total = optimiser(opt)
+    p1 = stats(opt, &quot;Optimise&quot;)
+    print(f&quot;Canaux latents : {len(actifs)} actifs / {len(morts)} morts sur {nb_total}&quot;)
+
+    # ---- 3. Verification numerique (backend cpu d&#x27;Aidge) --------------------
+    rng = np.random.default_rng(0)
+    entrees = [np.load(ICI / &quot;export_ga_test&quot; / &quot;input.npy&quot;).astype(np.float32).reshape(DIMS_ENTREE)]
+    entrees += [rng.random(DIMS_ENTREE, dtype=np.float32) for _ in range(4)]
+    ecart = 0.0
+    for x in entrees:
+        y_ref = executer_cpu(ref, x)
+        y_opt = executer_cpu(opt, x)
+        ecart = max(ecart, float(np.abs(y_ref[:, actifs] - y_opt).max()))
+    g, t = optimiser.gamma
+    print(f&quot;Gamma du GDN gardes : {g} / {t} ({100 * g / t:.1f} %)&quot;)
+    print(f&quot;Ecart max origine/optimise sur les canaux actifs : {ecart:.2e}&quot;
+          &quot; (vient de la mise a zero des petits gamma ; symboles : voir etude_gamma.py)&quot;)
+    assert ecart &lt; 1e-2, &quot;le modele optimise s&#x27;ecarte trop de l&#x27;origine&quot;
+
+    # ---- 4. Export Acetone ---------------------------------------------------
+    # 5e optimisation : noyau de convolution rapide (noyaux_acetone/conv2d_rapide.jinja)
+    # a la place du gabarit d&#x27;Acetone, pour les Conv 5x5 (PaddedConv2D) et 1x1 (GDN).
+    if NOYAU_RAPIDE:
+        for cls in (ace_ops.PaddedConv2d, ace_ops.Conv2d):
+            cls.forward_template = NOYAUX / &quot;conv2d_rapide.jinja&quot;
+            cls.include_list = [&quot;stddef.h&quot;, &quot;noyaux_ga.h&quot;]
+    exp = charger()
+    optimiser(exp)
+    exp.set_backend(ExportLibAcetone._name)
+    exp.set_datatype(aic.dtype.float32)
+    ExportLibAcetone.check_coverage(exp)
+    ExportLibAcetone.check_implementation_coverage(exp)
+    exp.forward_dims(dims=[DIMS_ENTREE], allow_data_dependency=True)
+    sched = aic.SequentialScheduler(exp)
+    sched.generate_scheduling()
+
+    shutil.rmtree(SORTIE, ignore_errors=True)
+    SORTIE.mkdir(parents=True, exist_ok=True)
+    sans_reutil = sum(np.array(n.get_operator().get_output(0)).size * 4
+                      for n in exp.get_nodes() if n.type() != &quot;Producer&quot;)
+    ace.export.scheduler_export(
+        sched, str(SORTIE), ExportLibAcetone,
+        memory_manager=memoire_optimisee,
+        memory_manager_args={&quot;stats_folder&quot;: str(SORTIE / &quot;stats&quot;),
+                             &quot;wrapping&quot;: False, &quot;multiple_mems&quot;: False},
+    )
+    if NOYAU_RAPIDE:
+        shutil.copy(NOYAUX / &quot;noyaux_ga.h&quot;, SORTIE / &quot;dnn&quot; / &quot;src&quot; / &quot;noyaux_ga.h&quot;)
+        shutil.copy(NOYAUX / &quot;README_export.md&quot;, SORTIE / &quot;README.md&quot;)
+    pic_opt, _ = memoire_optimisee(sched, stats_folder=None, wrapping=False, multiple_mems=False)
+    print(f&quot;Memoire de travail : {sans_reutil / 1e3:.0f} ko (un tampon par tenseur)&quot;
+          f&quot; -&gt; {pic_opt * 4 / 1e3:.0f} ko (tampons reutilises)&quot;)
+
+    ace.export.generate_libdnn(export_folder=str(SORTIE), outputs_name=[&quot;latents&quot;],
+                               outputs_dtype=[&quot;float&quot;], inputs_name=[&quot;image&quot;], inputs_dtype=[&quot;float&quot;])
+
+    # Correspondance des canaux pour le sol (et les medianes si l&#x27;etude existe)
+    info = {&quot;nb_canaux_total&quot;: int(nb_total), &quot;canaux_actifs&quot;: actifs.tolist(),
+            &quot;canaux_morts&quot;: morts.tolist(),
+            &quot;regle&quot;: &quot;sortie[k] = canal actifs[k] de y ; pour chaque canal mort, y_hat = mediane (symbole 0)&quot;}
+    if ETUDE.exists():
+        e = json.load(open(ETUDE))
+        assert e[&quot;dead&quot;] == morts.tolist(), &quot;l&#x27;etude CompressAI ne porte pas sur les memes canaux&quot;
+        info[&quot;medianes_canaux_morts&quot;] = [e[&quot;medians&quot;][c] for c in morts]
+    json.dump(info, open(SORTIE / &quot;canaux_latents.json&quot;, &quot;w&quot;), indent=1)
+
+    # Fichiers de reference (float32 bruts, ordre NCHW) et programme de test
+    y_ref = executer_cpu(charger_opt_cpu(), entrees[0])
+    (SORTIE / &quot;data&quot;).mkdir(exist_ok=True)
+    entrees[0].astype(np.float32).tofile(SORTIE / &quot;data&quot; / &quot;entree_ref.bin&quot;)
+    y_ref.astype(np.float32).tofile(SORTIE / &quot;data&quot; / &quot;sortie_ref.bin&quot;)
+    ecrire_main(SORTIE, int(np.prod(DIMS_ENTREE)), int(y_ref.size), actifs, morts, nb_total)
+    print(f&quot;Parametres : {p0} -&gt; {p1} ({100 * (1 - p1 / p0):.1f} % en moins)&quot;)
+    print(&quot;Export ecrit dans&quot;, SORTIE)
+
+
+MAIN_C = r&quot;&quot;&quot;/* Programme de test du codeur g_a optimise (genere par optim_export_acetone.py).
+ *   gcc -O3 -pthread -I dnn -I dnn/include main.c dnn/src/forward.c -lm -o bin/run_export
+ *   ./bin/run_export                         compare a data/sortie_ref.bin
+ *   ./bin/run_export entree.bin sortie.bin   entree : %(n_in)d float32 (1x3x64x64, NCHW, [0,1])
+ *                                            sortie : %(n_out)d float32 (1x%(c)dx4x4, canaux actifs)
+ *   ./bin/run_export --bench N               temps moyen sur N inferences
+ */
+#include &lt;math.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;string.h&gt;
+#include &lt;time.h&gt;
+#include &quot;forward.h&quot;
+
+#define N_IN  %(n_in)d
+#define N_OUT %(n_out)d
+
+/* Canaux de y (192) calcules par le reseau, dans l&#x27;ordre de la sortie. */
+static const int canaux_actifs[%(c)d] = {%(actifs)s};
+
+/* Remet les latents dans le format d&#x27;origine 1x%(nb)dx4x4 : pour les canaux
+ * morts, on ecrit la mediane du modele d&#x27;entropie (symbole 0). */
+void latents_vers_%(nb)d(const float *actifs, const float *medianes_%(nb)d, float *y_%(nb)d)
+{
+    for (int c = 0; c &lt; %(nb)d; ++c)
+        for (int p = 0; p &lt; 16; ++p) y_%(nb)d[c * 16 + p] = medianes_%(nb)d[c];
+    for (int k = 0; k &lt; %(c)d; ++k)
+        memcpy(&amp;y_%(nb)d[canaux_actifs[k] * 16], &amp;actifs[k * 16], 16 * sizeof(float));
+}
+
+static int lire(const char *f, float *v, size_t n)
+{
+    FILE *fp = fopen(f, &quot;rb&quot;);
+    if (!fp || fread(v, sizeof(float), n, fp) != n) { fprintf(stderr, &quot;lecture %%s impossible\n&quot;, f); return 1; }
+    fclose(fp); return 0;
+}
+
+static double maintenant(void)
+{
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC, &amp;t);
+    return t.tv_sec + 1e-9 * t.tv_nsec;
+}
+
+int main(int argc, char **argv)
+{
+    static float x[N_IN], ref[N_OUT];
+    float *y = NULL;
+    if (argc == 3 &amp;&amp; strcmp(argv[1], &quot;--bench&quot;) != 0) {
+        if (lire(argv[1], x, N_IN)) return 1;
+        model_forward(x, &amp;y);
+        FILE *fp = fopen(argv[2], &quot;wb&quot;);
+        if (!fp) return 1;
+        fwrite(y, sizeof(float), N_OUT, fp); fclose(fp);
+        return 0;
+    }
+    if (lire(&quot;data/entree_ref.bin&quot;, x, N_IN) || lire(&quot;data/sortie_ref.bin&quot;, ref, N_OUT)) return 1;
+    int n = (argc == 3) ? atoi(argv[2]) : 1;
+    double t0 = maintenant();
+    for (int i = 0; i &lt; n; ++i) model_forward(x, &amp;y);
+    double dt = (maintenant() - t0) / n;
+    float e = 0;
+    for (int i = 0; i &lt; N_OUT; ++i) e = fmaxf(e, fabsf(y[i] - ref[i]));
+    printf(&quot;ecart max avec Aidge : %%.3e | temps moyen : %%.2f ms (%%d inference(s))\n&quot;, e, dt * 1e3, n);
+    return e &lt; 1e-4f ? 0 : 2;
+}
+&quot;&quot;&quot;
+
+
+def ecrire_main(dossier, n_in, n_out, actifs, morts, nb_total):
+    (dossier / &quot;main.c&quot;).write_text(MAIN_C % {
+        &quot;n_in&quot;: n_in, &quot;n_out&quot;: n_out, &quot;c&quot;: len(actifs), &quot;nb&quot;: nb_total,
+        &quot;actifs&quot;: &quot;, &quot;.join(map(str, actifs))}, encoding=&quot;utf8&quot;)
+
+
+def charger_opt_cpu():
+    m = charger()
+    optimiser(m)
+    return m
+
+
+if __name__ == &quot;__main__&quot;:
+    sys.exit(main())
+</pre>
+<h3>F.6 Générateur du fichier LoCod</h3>
+<p><code>locod_sandbox/aidge_locod_optim/gen_ga_locod.py</code> — 221 lignes. Lecture des paramètres de l&#x27;export, calibration, quantification, évaluation, émission des données, assemblage et contrôle.</p>
+<pre class="src">&quot;&quot;&quot;
+Genere ga_locod.c (fichier UNIQUE, compatible locod.sh) a partir de :
+  - l&#x27;export Aidge / Acetone optimise : export_aidge/bmshj2018-factorized/export_ga_acetone_optim
+    (poids lus dans dnn/include/parameters, noyaux dnn/src/noyaux_ga.h, canaux_latents.json) ;
+  - ga_locod_core.c (le programme) et lecture_image.c.
+
+Etapes :
+  1. relit les poids de l&#x27;export et verifie qu&#x27;un modele PyTorch equivalent redonne la sortie de
+     reference de l&#x27;export (data/entree_ref.bin -&gt; data/sortie_ref.bin) ;
+  2. quantification int8 de conv2/4/6 (schema de quantif_balle.py, ameliore) :
+     activations int8 avec une echelle PAR CANAL s_a[c] (centile 99,99 sur 1000 images de
+     DataSet/train), compensee dans les poids : w&#x27; = w * s_a[c] ; poids int8 avec une echelle
+     par canal de sortie ; accumulation int32 ; z = acc * s_w[o] + biais[o].
+     Meme accelerateur qu&#x27;avec une echelle par couche, mais moins de perte : sur DataSet/test,
+     0,3110 bpp / 30,43 dB (par canal) contre 0,3135 bpp / 30,41 dB (par couche), flottant
+     0,3103 bpp / 30,45 dB ;
+  3. qualite de compression sur DataSet/test (CompressAI : modele d&#x27;entropie et decodeur g_s) :
+     g_a d&#x27;origine, g_a optimise flottant, g_a optimise int8 ;
+  4. ecrit ga_locod.c (+ une image de test et les sorties attendues) et quantif_resultats.json.
+
+Usage (dans Ubuntu) :
+  . ~/aidge_project/venv_compressai/bin/activate
+  python3 gen_ga_locod.py [indice_image_test] [nb_images_test]
+&quot;&quot;&quot;
+import glob
+import json
+import os
+import re
+import sys
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+from PIL import Image
+from compressai.zoo import bmshj2018_factorized
+
+torch.set_grad_enabled(False)
+ICI = os.path.dirname(os.path.abspath(__file__))
+EXPORT = os.path.join(ICI, &quot;..&quot;, &quot;..&quot;, &quot;export_aidge&quot;, &quot;bmshj2018-factorized&quot;, &quot;export_ga_acetone_optim&quot;)
+if not os.path.isdir(EXPORT):
+    EXPORT = &quot;/mnt/d/aidge_project/export_aidge/bmshj2018-factorized/export_ga_acetone_optim&quot;
+DATA = &quot;/home/lucas/aidge_project/DataSet&quot;
+IDX = int(sys.argv[1]) if len(sys.argv) &gt; 1 else 0
+N_TEST = int(sys.argv[2]) if len(sys.argv) &gt; 2 else 1248
+N_CAL = 1000
+
+# ---------------------------------------------------------------- 1. poids de l&#x27;export
+def lire_param(nom):
+    txt = open(os.path.join(EXPORT, &quot;dnn&quot;, &quot;include&quot;, &quot;parameters&quot;, nom + &quot;.h&quot;), encoding=&quot;utf8&quot;).read()
+    txt = re.sub(r&quot;/\*.*?\*/&quot;, &quot;&quot;, txt, flags=re.S)
+    corps = txt[txt.index(&quot;{&quot;) + 1: txt.rindex(&quot;}&quot;)]
+    return np.array([float.fromhex(v) for v in re.findall(r&quot;-?0x[0-9a-fA-F.]+p[+-]?\d+&quot;, corps)], np.float32)
+
+info = json.load(open(os.path.join(EXPORT, &quot;canaux_latents.json&quot;)))
+actifs = info[&quot;canaux_actifs&quot;]
+NL = len(actifs)
+W = [lire_param(f&quot;data_{k}_weight&quot;).reshape(-1, 3 if k == 0 else 128, 5, 5) for k in (0, 2, 4, 6)]
+B = [lire_param(f&quot;data_{k}_bias&quot;) for k in (0, 2, 4, 6)]
+G = [lire_param(f&quot;data_{k}_gamma&quot;).reshape(128, 128) for k in (1, 3, 5)]
+BETA = [lire_param(f&quot;data_{k}_beta&quot;) for k in (1, 3, 5)]
+assert W[3].shape[0] == NL
+Wt = [torch.from_numpy(w) for w in W]; Bt = [torch.from_numpy(b) for b in B]
+Gt = [torch.from_numpy(g) for g in G]; BETAt = [torch.from_numpy(b) for b in BETA]
+print(f&quot;export : {os.path.normpath(EXPORT)} | {NL} canaux latents actifs | gamma non nuls :&quot;,
+      [int((g != 0).sum()) for g in G])
+
+def gdn(h, k):
+    return h / torch.sqrt(F.conv2d(h * h, Gt[k][:, :, None, None], BETAt[k]))
+
+def ga_float(x):
+    h = F.conv2d(x, Wt[0], Bt[0], stride=2, padding=2)
+    for k in range(3):
+        h = F.conv2d(gdn(h, k), Wt[k + 1], Bt[k + 1], stride=2, padding=2)
+    return h
+
+x_ref = torch.from_numpy(np.fromfile(os.path.join(EXPORT, &quot;data&quot;, &quot;entree_ref.bin&quot;), np.float32).reshape(1, 3, 64, 64))
+y_ref = np.fromfile(os.path.join(EXPORT, &quot;data&quot;, &quot;sortie_ref.bin&quot;), np.float32)
+print(f&quot;1) PyTorch (poids de l&#x27;export) / sortie de reference de l&#x27;export : ecart max &quot;
+      f&quot;{np.abs(ga_float(x_ref).numpy().ravel() - y_ref).max():.2e}&quot;)
+
+# ---------------------------------------------------------------- 2. quantification int8
+def charger(files):
+    return torch.from_numpy(np.stack([np.asarray(Image.open(f).convert(&quot;RGB&quot;), np.float32) / 255.0
+                                      for f in files]).transpose(0, 3, 1, 2).copy())
+
+train = sorted(glob.glob(f&quot;{DATA}/train/*.png&quot;))
+test = sorted(glob.glob(f&quot;{DATA}/test/*.png&quot;))
+rng = np.random.default_rng(0)
+cal = charger([train[i] for i in rng.choice(len(train), N_CAL, replace=False)])
+CENTILE = 99.99
+acts, h = [], F.conv2d(cal, Wt[0], Bt[0], stride=2, padding=2)
+for k in range(3):
+    h = gdn(h, k)
+    acts.append(h.abs().permute(1, 0, 2, 3).reshape(128, -1).numpy())
+    h = F.conv2d(h, Wt[k + 1], Bt[k + 1], stride=2, padding=2)
+S_ACT = np.stack([np.maximum(np.percentile(a, CENTILE, axis=1) / 127.0, 1e-8) for a in acts]).astype(np.float32)  # [3][128]
+del acts, cal
+INV_S = (np.float32(1.0) / S_ACT).astype(np.float32)   # le C multiplie par l&#x27;inverse (pas de division)
+print(f&quot;2) echelles d&#x27;activation par canal (centile {CENTILE}) : min / max par couche&quot;,
+      [f&quot;{s.min():.5f}/{s.max():.5f}&quot; for s in S_ACT])
+
+WQ, SC = [], []
+for k, w in enumerate(W[1:]):
+    w2 = (w * S_ACT[k][None, :, None, None]).astype(np.float32)      # echelle d&#x27;activation compensee
+    s_w = (np.abs(w2).reshape(w2.shape[0], -1).max(1) / 127.0).astype(np.float32)
+    WQ.append(np.clip(np.round(w2 / s_w[:, None, None, None]), -127, 127).astype(np.int8))
+    SC.append(s_w)                                                    # z = acc * SC[o] + biais[o]
+WQt = [torch.from_numpy(q.astype(np.float64)) for q in WQ]
+
+# conv0 en entiers (chemin int8) : pixels 0..255 x poids int16 (une echelle par canal de sortie),
+# somme int32 exacte, z0 = (float)acc * S0C[c] + B0[c]
+s0w = (np.abs(W[0]).reshape(128, -1).max(1) / 32767.0).astype(np.float32)
+W0Q16 = np.clip(np.round(W[0] / s0w[:, None, None, None]), -32767, 32767).astype(np.int16)
+S0C = (s0w / np.float32(255.0)).astype(np.float32)
+W0Q16t = torch.from_numpy(W0Q16.astype(np.float64))
+
+def conv0_entier(x):
+    px = torch.round(x.double() * 255.0)
+    acc = F.conv2d(px, W0Q16t, stride=2, padding=2).float()             # entiers exacts
+    return acc * torch.from_numpy(S0C)[None, :, None, None] + Bt[0][None, :, None, None]
+
+def ga_int8(x):
+    h = conv0_entier(x)
+    for k in range(3):
+        h = gdn(h, k)
+        a = torch.clamp(torch.round(h * torch.from_numpy(INV_S[k])[None, :, None, None]), -127, 127)
+        acc = F.conv2d(a.double(), WQt[k], stride=2, padding=2).float()      # entiers exacts
+        h = acc * torch.from_numpy(SC[k])[None, :, None, None] + Bt[k + 1][None, :, None, None]
+    return h
+
+# ---------------------------------------------------------------- 3. qualite de compression
+net = bmshj2018_factorized(quality=3, pretrained=True).eval()
+med = net.entropy_bottleneck._get_medians().reshape(-1)
+
+def vers_192(y53):
+    y = med.reshape(1, -1, 1, 1).repeat(y53.shape[0], 1, 4, 4).clone()
+    y[:, actifs] = y53
+    return y
+
+def evaluer(enc, x):
+    bpp, psnr, sy = [], [], []
+    for i in range(0, len(x), 128):
+        xb = x[i:i + 128]
+        y = enc(xb)
+        y_hat, lik = net.entropy_bottleneck(y)
+        xh = net.g_s(y_hat).clamp(0, 1)
+        bpp.append(-torch.log2(lik).sum(dim=(1, 2, 3)) / (64 * 64))
+        psnr.append(-10 * torch.log10(((xh - xb) ** 2).mean(dim=(1, 2, 3))))
+        sy.append(torch.round(y - med.reshape(1, -1, 1, 1)))
+    return torch.cat(bpp).mean().item(), torch.cat(psnr).mean().item(), torch.cat(sy)
+
+tst = charger(test[:N_TEST])
+r_o = evaluer(net.g_a, tst)
+r_f = evaluer(lambda x: vers_192(ga_float(x)), tst)
+r_q = evaluer(lambda x: vers_192(ga_int8(x)), tst)
+n = r_o[2].numel()
+print(f&quot;3) qualite sur {len(tst)} images de test 64x64 :&quot;)
+print(f&quot;   g_a d&#x27;origine (CompressAI)  : {r_o[0]:.4f} bpp | PSNR {r_o[1]:.3f} dB&quot;)
+print(f&quot;   optimise Aidge, flottant    : {r_f[0]:.4f} bpp | PSNR {r_f[1]:.3f} dB | symboles differents de l&#x27;origine : {int((r_f[2] != r_o[2]).sum())} / {n}&quot;)
+print(f&quot;   optimise Aidge, int8        : {r_q[0]:.4f} bpp | PSNR {r_q[1]:.3f} dB | symboles differents de l&#x27;origine : {int((r_q[2] != r_o[2]).sum())} / {n}&quot;)
+json.dump({&quot;s_act&quot;: S_ACT.tolist(), &quot;images_test&quot;: len(tst),
+           &quot;origine&quot;: {&quot;bpp&quot;: r_o[0], &quot;psnr&quot;: r_o[1]},
+           &quot;flottant&quot;: {&quot;bpp&quot;: r_f[0], &quot;psnr&quot;: r_f[1], &quot;symboles_differents&quot;: int((r_f[2] != r_o[2]).sum())},
+           &quot;int8&quot;: {&quot;bpp&quot;: r_q[0], &quot;psnr&quot;: r_q[1], &quot;symboles_differents&quot;: int((r_q[2] != r_o[2]).sum())},
+           &quot;symboles_total&quot;: n}, open(os.path.join(ICI, &quot;quantif_resultats.json&quot;), &quot;w&quot;), indent=1)
+del tst
+
+# ---------------------------------------------------------------- 4. ecriture de ga_locod.c
+f_img = test[IDX]
+img = np.asarray(Image.open(f_img).convert(&quot;RGB&quot;), np.uint8).transpose(2, 0, 1).copy()
+x = torch.from_numpy(img).float()[None] / 255.0
+yf, yq = ga_float(x)[0].numpy().ravel(), ga_int8(x)[0].numpy().ravel()
+
+def fl(nom, a):
+    v = np.asarray(a, np.float32).ravel()
+    lignes = [&quot;,&quot;.join(float(t).hex() for t in v[i:i + 16]) for i in range(0, v.size, 16)]
+    return f&quot;static const float {nom}[{v.size}] = {{\n&quot; + &quot;,\n&quot;.join(lignes) + &quot;};\n&quot;
+
+def ent(nom, a, ctype):
+    v = np.asarray(a).ravel()
+    lignes = [&quot;,&quot;.join(str(int(t)) for t in v[i:i + 64]) for i in range(0, v.size, 64)]
+    return f&quot;static const {ctype} {nom}[{v.size}] = {{\n&quot; + &quot;,\n&quot;.join(lignes) + &quot;};\n&quot;
+
+C6PAD = -(-NL // 64) * 64                    # multiple de TO * NB_ACC = 64
+w6q = np.zeros((C6PAD, 128, 5, 5), np.int8); w6q[:NL] = WQ[2]
+d = [f&quot;/* Genere par gen_ga_locod.py depuis {os.path.normpath(EXPORT)} */\n&quot;,
+     f&quot;#define NB_LATENTS {NL}\n#define C6PAD {C6PAD}\n&quot;,
+     fl(&quot;W0&quot;, W[0]), fl(&quot;B0&quot;, B[0]),
+     fl(&quot;W2F&quot;, W[1]), fl(&quot;W4F&quot;, W[2]), fl(&quot;W6F&quot;, W[3]),          # flottant : mode A (= Aidge)
+     fl(&quot;B2&quot;, B[1]), fl(&quot;B4&quot;, B[2]), fl(&quot;B6&quot;, B[3]),
+     ent(&quot;W2Q&quot;, WQ[0], &quot;signed char&quot;), ent(&quot;W4Q&quot;, WQ[1], &quot;signed char&quot;), ent(&quot;W6Q&quot;, w6q, &quot;signed char&quot;),
+     fl(&quot;SC2&quot;, SC[0]), fl(&quot;SC4&quot;, SC[1]), fl(&quot;SC6&quot;, SC[2]), fl(&quot;INV_S&quot;, INV_S),
+     ent(&quot;W0Q16&quot;, np.concatenate([W0Q16.ravel(), np.zeros(8, np.int16)]), &quot;short&quot;), fl(&quot;S0C&quot;, S0C)]
+for k in range(3):
+    row, col, val = [0], [], []
+    for c in range(128):
+        nz = np.nonzero(G[k][c])[0]
+        col += nz.tolist(); val += G[k][c, nz].tolist(); row.append(len(col))
+    d += [ent(f&quot;GDN_ROW{k}&quot;, row, &quot;int&quot;), ent(f&quot;GDN_COL{k}&quot;, col, &quot;unsigned short&quot;),
+          fl(f&quot;GDN_VAL{k}&quot;, val), fl(f&quot;GDN_BETA{k}&quot;, BETA[k])]
+d += [&quot;static const int *const GDN_ROW[3] = {GDN_ROW0, GDN_ROW1, GDN_ROW2};\n&quot;,
+      &quot;static const unsigned short *const GDN_COL[3] = {GDN_COL0, GDN_COL1, GDN_COL2};\n&quot;,
+      &quot;static const float *const GDN_VAL[3] = {GDN_VAL0, GDN_VAL1, GDN_VAL2};\n&quot;,
+      &quot;static const float *const GDN_BETA[3] = {GDN_BETA0, GDN_BETA1, GDN_BETA2};\n&quot;,
+      fl(&quot;MEDIANES&quot;, med.numpy()[actifs]),
+      ent(&quot;IMG_TEST&quot;, img, &quot;unsigned char&quot;),
+      f&#x27;static const char NOM_IMG_TEST[] = &quot;{os.path.basename(f_img)}&quot;;\n&#x27;,
+      fl(&quot;Y_FLOAT_REF&quot;, yf), fl(&quot;Y_INT8_REF&quot;, yq)]
+
+coeur = open(os.path.join(ICI, &quot;ga_locod_core.c&quot;), encoding=&quot;utf8&quot;).read()
+noyaux = open(os.path.join(EXPORT, &quot;dnn&quot;, &quot;src&quot;, &quot;noyaux_ga.h&quot;), encoding=&quot;utf8&quot;).read()
+image = open(os.path.join(ICI, &quot;lecture_image.c&quot;), encoding=&quot;utf8&quot;).read()
+for nom, txt in ((&quot;NOYAUX&quot;, noyaux), (&quot;IMAGE&quot;, image), (&quot;DONNEES&quot;, &quot;&quot;.join(d))):
+    coeur = coeur.replace(f&quot;/*@@{nom}@@*/&quot;, txt)
+# locod.sh repere les accelerateurs par recherche de texte : verifier qu&#x27;aucun &quot;FPGA(&quot; parasite
+assert len(re.findall(r&quot;FPGA\(&quot;, coeur)) == 2, &quot;FPGA( doit apparaitre exactement 2 fois (appels du main)&quot;
+open(os.path.join(ICI, &quot;ga_locod.c&quot;), &quot;w&quot;, encoding=&quot;utf8&quot;).write(coeur)
+json.dump(info, open(os.path.join(ICI, &quot;canaux_latents.json&quot;), &quot;w&quot;), indent=1)
+print(f&quot;4) ga_locod.c ecrit ({os.path.getsize(os.path.join(ICI, &#x27;ga_locod.c&#x27;)) / 1e6:.1f} Mo), image de test &quot;
+      f&quot;{os.path.basename(f_img)} ; int8/flottant sur cette image : ecart max {np.abs(yq - yf).max():.3f}&quot;)
+</pre>
+<h3>F.7 Simulation au cycle près de l&#x27;accélérateur</h3>
+<p><code>locod_sandbox/aidge_locod_optim/cycles_v2/mesure_v2.sh</code> — 13 lignes. Bambu + Verilator avec les options de locod.sh ; fonction de test sim_top dans acc_v2_x4.c.</p>
+<pre class="src">#!/usr/bin/env bash
+# Cycles de l&#x27;accelerateur v2 (simulation au cycle pres Bambu + Verilator, options de locod.sh).
+# Usage : ./mesure_v2.sh fichier.c &quot;options bambu&quot; nb_appels
+set -e
+SRC=&quot;$(realpath &quot;$1&quot;)&quot;; OPT=&quot;${2:--O3 --clock-period=7}&quot;; NB=&quot;${3:-1}&quot;
+W=&quot;/tmp/mesure_v2_$NB_$$&quot;; rm -rf &quot;$W&quot;; mkdir -p &quot;$W&quot;; cp &quot;$SRC&quot; &quot;$W/acc.c&quot;
+echo &#x27;&lt;?xml version=&quot;1.0&quot;?&gt;&lt;function&gt;&lt;testbench/&gt;&lt;/function&gt;&#x27; &gt; &quot;$W/tb.xml&quot;
+BAMBU_OPT=&quot;--generate-interface=MINIMAL --memory-allocation-policy=LSS --channels-type=MEM_ACC_11 --memory-ctrl-type=D21 --addr-bus-bitsize=32 --data-bus-bitsize=32 $OPT -DNB_APPELS=$NB&quot;
+docker run --rm -u $(id -u):$(id -g) -v &quot;$W&quot;:/workdir locod-panda bash -c \
+  &quot;bambu $BAMBU_OPT --top-fname=sim_top --simulate --simulator=VERILATOR --generate-tb=tb.xml acc.c &gt; bambu.log 2&gt;&amp;1&quot; || true
+echo &quot;$OPT, $NB appel(s) : $(grep -m1 &#x27;Total cycles&#x27; &quot;$W/bambu.log&quot; | grep -o &#x27;[0-9]* cycles&#x27;) | $(grep -m1 -i &#x27;Estimated number of DSPs&#x27; &quot;$W/bambu.log&quot; | sed &#x27;s/^ *//&#x27;) | $(grep -c -i &#x27;error&#x27; &quot;$W/bambu.log&quot;) erreur(s)&quot;
+grep -i -m3 &quot;error&quot; &quot;$W/bambu.log&quot; || true
+</pre>
+</body>
+</html>
