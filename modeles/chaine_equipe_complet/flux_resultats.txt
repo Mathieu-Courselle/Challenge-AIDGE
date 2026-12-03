@@ -1,0 +1,4 @@
+flux de 200 images : 11793.6 ms au total, 59.0 ms par image (tuiles conv2 CPU 5488 / FPGA 20112, PART_CPU dynamique)
+latents (200 x 275x4x4 float32) ecrits dans latents_flux.bin
+flux de 200 images : 11796.0 ms au total, 59.0 ms par image (tuiles conv2 CPU 5512 / FPGA 20088, PART_CPU dynamique)
+latents (200 x 275x4x4 float32) ecrits dans latents_flux.bin

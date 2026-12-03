@@ -1,0 +1,23 @@
+modele de reference : qualite 8 (320 canaux) ; la carte rend 275 canaux actifs par image
+
+=============== RESULTATS : chaine de l'equipe (locod-cpu + FPGA), 200 images 64x64, mesures sur la carte ===============
+Metrique                                 Carte            PyTorch float    Ce qui est mesure
+--------------------------------------------------------------------------------------------------------------------------------------------
+Duree de compression (flux, moyenne)     0.059 s          -                encodeur g_a par image, FPGA + CPU, 200 images a la chaine (2 mesures), sans codage des octets
+Duree de compression (image seule)       0.072 s          -                encodeur g_a, FPGA + CPU (configuration D), une image, sans codage des octets
+Duree de compression (CPU seul)          0.079 s          -                encodeur g_a, int8 sur les deux coeurs (configuration B), sans FPGA
+Taux de compression                      9.37 %           8.94 %           octets compresses (codeur entropique CompressAI sur les latents) / 12288 octets bruts, moyenne
+Octets par image                         1151.4           1098.1           moyenne
+PSNR                                     36.02 dB         37.67 dB         image d'origine contre image decodee par g_s de PyTorch (8 bits), moyenne
+SSIM (fenetre 7x7)                       0.9431           0.9492           SSIM a fenetre uniforme 7x7 (reglage skimage), moyenne
+SSIM (gaussienne 11x11)                  0.9409           0.9470           SSIM a fenetre gaussienne 11x11 (reglage pytorch_msssim), moyenne
+SCORE OFFICIEL PSNR x SSIM               34.00            35.84            produit des moyennes : PSNR moyen (3 canaux, uint8) x SSIM gaussien moyen (pytorch_msssim, data_range 1)
+PSNR (moyenne des 3 canaux)              36.14 dB         37.84 dB         PSNR de chaque canal RVB puis moyenne, moyenne sur les images
+Variante : PSNR global x SSIM            33.89            35.67            produit des moyennes avec le PSNR calcule sur la MSE des 3 canaux reunis
+PSNR x SSIM (SSIM 7x7)                   34.04            35.83            moyenne sur les images du produit PSNR x SSIM
+PSNR x SSIM (SSIM gaussienne)            33.97            35.75            moyenne sur les images du produit PSNR x SSIM
+Symboles differents de PyTorch           710.9 / 5120     0                latents arrondis de la carte contre ceux de PyTorch, moyenne
+Nombre de parametres                     7011011          7011011          poids et biais des convolutions + GDN (hors tables d'entropie), meme modele
+Memoire du modele (float32)              27387 kB         27387 kB         parametres x 4 octets
+Memoire du modele (int8, estimation)     7502 kB          -                poids de convolution sur 1 octet ; biais et GDN en float32
+============================================================================================================================================

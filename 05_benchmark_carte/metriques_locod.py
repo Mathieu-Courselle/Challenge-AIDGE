@@ -4,18 +4,23 @@
       codage des octets par le codeur entropique de CompressAI, decodage par g_s de PyTorch (locod-cpu ne fait que l'encodeur g_a)
   - colonne "PyTorch float" : meme calcul avec le modele d'origine, sans la carte.
 Usage (venv-cai actif, dans 05_benchmark_carte, apres bash lancer_flux.sh N) :  python3 metriques_locod.py N"""
-import sys, re, math
+import sys, os, re, math
 import numpy as np
 import torch
 from PIL import Image
 import compressai.zoo as zoo
 
 N = int(sys.argv[1]); D = "locod_data/"
-net = zoo.bmshj2018_factorized(quality=3, pretrained=True).eval(); net.update(force=True)
-med = net.entropy_bottleneck._get_medians().detach().reshape(1, -1, 1, 1)
 raw = np.fromfile(D + "latents_flux.bin", dtype="<f4")
 assert raw.size % (16 * N) == 0, "taille inattendue : %d valeurs pour %d images (lancer_flux.sh doit avoir tourne avec le meme N)" % (raw.size, N)
 n = raw.size // (16 * N); V = raw.reshape(N, n, 16).astype(np.float64)
+# qualite du modele : variable QUAL, sinon deduite du nombre de canaux actifs rendus par la carte (qualite 3 : 53 actifs sur 192 ; qualite 8 : 275 actifs sur 320)
+QUAL = int(os.environ["QUAL"]) if os.environ.get("QUAL") else (8 if n > 192 else 3)
+net = zoo.bmshj2018_factorized(quality=QUAL, pretrained=True).eval(); net.update(force=True)
+med = net.entropy_bottleneck._get_medians().detach().reshape(1, -1, 1, 1)
+M = med.shape[1]
+assert n <= M, "la carte rend %d canaux actifs mais le modele de qualite %d n'en a que %d (QUAL=... pour forcer la qualite)" % (n, QUAL, M)
+print("modele de reference : qualite %d (%d canaux) ; la carte rend %d canaux actifs par image" % (QUAL, M, n))
 
 # ---- images et latents de reference ----
 xs, yref, ims = [], [], []
@@ -24,14 +29,14 @@ for k in range(N):
     x = torch.from_numpy(im.astype(np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0)
     with torch.no_grad(): yref.append(net.g_a(x))
     xs.append(x); ims.append(im)
-Y = np.stack([y[0].reshape(192, 16).numpy() for y in yref]).astype(np.float64)
+Y = np.stack([y[0].reshape(M, 16).numpy() for y in yref]).astype(np.float64)
 
 # ---- appariement des canaux actifs (memes canaux pour toutes les images, ordre croissant) ----
 cost = sum(((V[k][:, None, :] - Y[k][None, :, :]) ** 2).sum(axis=2) for k in range(N))
-INF = float("inf"); dp = np.full((n, 192), INF); prev = np.zeros((n, 192), dtype=int); dp[0] = cost[0]
+INF = float("inf"); dp = np.full((n, M), INF); prev = np.zeros((n, M), dtype=int); dp[0] = cost[0]
 for j in range(1, n):
     best, arg = INF, -1
-    for c in range(192):
+    for c in range(M):
         if c > 0 and dp[j - 1][c - 1] < best: best, arg = dp[j - 1][c - 1], c - 1
         if best < INF: dp[j][c] = best + cost[j][c]; prev[j][c] = arg
 c = int(np.argmin(dp[n - 1])); idx = [c]
@@ -63,7 +68,7 @@ def psnr_canaux(a, b):
         t.append(360.0 if m_ <= 0 else 10 * math.log10(255.0 ** 2 / m_))
     return float(np.mean(t))
 def mesure(k, y192):
-    """octets + qualite pour l'image k, a partir des 192 canaux de latents y192 (1,192,4,4)."""
+    """octets + qualite pour l'image k, a partir des M canaux de latents y192 (1,M,4,4)."""
     with torch.no_grad():
         octets = len(net.entropy_bottleneck.compress(y192)[0])
         rec = net.g_s(torch.round(y192 - med) + med).clamp(0, 1)
@@ -73,7 +78,7 @@ def mesure(k, y192):
 
 res = {"carte": [], "ref": []}
 for k in range(N):
-    y = torch.full((1, 192, 4, 4), 0.0) + med                       # canaux inactifs = mediane (symbole 0)
+    y = torch.full((1, M, 4, 4), 0.0) + med                       # canaux inactifs = mediane (symbole 0)
     y[0, idx] = torch.from_numpy(V[k].reshape(n, 4, 4)).float()
     res["carte"].append(mesure(k, y))
     res["ref"].append(mesure(k, yref[k]))
@@ -82,7 +87,7 @@ def moy(r):
     return {"octets": b, "taux": 100 * b / 12288, "psnr": p, "s7": s7, "sg": sg, "p7": float((a[:, 1] * a[:, 2]).mean()), "pg": float((a[:, 1] * a[:, 3]).mean()),
             "pc": pc, "officiel": pc * sg, "variante": p * sg}
 C, R = moy(res["carte"]), moy(res["ref"])
-nd = np.mean([int((torch.round(torch.zeros(1, 192, 4, 4).index_copy(1, idx, torch.from_numpy(V[k].reshape(1, n, 4, 4)).float() - med[:, idx]) )
+nd = np.mean([int((torch.round(torch.zeros(1, M, 4, 4).index_copy(1, idx, torch.from_numpy(V[k].reshape(1, n, 4, 4)).float() - med[:, idx]) )
                   != torch.round(yref[k] - med)).sum()) for k in range(N)])
 
 # ---- temps lus dans les sorties de la carte ----
@@ -112,7 +117,7 @@ lig("PSNR (moyenne des 3 canaux)", "%.2f dB" % C["pc"], "%.2f dB" % R["pc"], "PS
 lig("Variante : PSNR global x SSIM", "%.2f" % C["variante"], "%.2f" % R["variante"], "produit des moyennes avec le PSNR calcule sur la MSE des 3 canaux reunis")
 lig("PSNR x SSIM (SSIM 7x7)", "%.2f" % C["p7"], "%.2f" % R["p7"], "moyenne sur les images du produit PSNR x SSIM")
 lig("PSNR x SSIM (SSIM gaussienne)", "%.2f" % C["pg"], "%.2f" % R["pg"], "moyenne sur les images du produit PSNR x SSIM")
-lig("Symboles differents de PyTorch", "%.1f / 3072" % nd, "0", "latents arrondis de la carte contre ceux de PyTorch, moyenne")
+lig("Symboles differents de PyTorch", "%.1f / %d" % (nd, M * 16), "0", "latents arrondis de la carte contre ceux de PyTorch, moyenne")
 lig("Nombre de parametres", "%d" % nparam, "%d" % nparam, "poids et biais des convolutions + GDN (hors tables d'entropie), meme modele")
 lig("Memoire du modele (float32)", "%.0f kB" % (nparam * 4 / 1024), "%.0f kB" % (nparam * 4 / 1024), "parametres x 4 octets")
 lig("Memoire du modele (int8, estimation)", "%.0f kB" % ((nconv + (nparam - nconv) * 4) / 1024), "-", "poids de convolution sur 1 octet ; biais et GDN en float32")

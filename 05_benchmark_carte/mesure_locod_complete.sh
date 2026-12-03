@@ -29,7 +29,7 @@ echo "chaine de l'equipe : $(basename "$LOCOD_BIN") + $(basename "$FPGA_BIN") | 
 
 etape "1/6 choix de $N images du dataset (PNG 64x64)"
 rm -rf board_data/png4
-python3 prep_locod4.py "$N" | tail -2
+python3 prep_locod4.py "$N" "$RACINE/test" | tail -2
 NPNG=$(ls board_data/png4/img4_*.png 2>/dev/null | wc -l)
 [ "$NPNG" -eq "$N" ] || { echo "prep_locod4.py a prepare $NPNG images au lieu de $N : le script ne gere pas ce nombre (voir prep_locod4.py)"; exit 1; }
 

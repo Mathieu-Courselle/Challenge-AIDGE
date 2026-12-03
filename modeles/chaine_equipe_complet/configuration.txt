@@ -1,0 +1,1 @@
+locod-cpu 12 + fpga 7.bin | 200 images de test

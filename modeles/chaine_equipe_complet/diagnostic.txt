@@ -1,0 +1,15 @@
+qualite 8 (320 canaux) ; la carte rend 275 canaux actifs par image ; 200 images
+canaux gardes par la carte (indices du modele) : de 0 a 319 ; 45 canaux ecartes : [3, 6, 35, 37, 39, 50, 65, 71, 78, 90, 91, 94, 97, 110, 114, 116, 120, 131, 135, 142, 147, 148, 154, 157, 163, 182, 190, 217, 221, 222, 223, 230, 232, 240, 245, 246, 249, 251, 255, 259]
+
+erreur des latents de la carte (RMS) : moyenne 0.259 | mediane 0.241 | max 1.360  (amplitude moyenne des latents : 1.78)
+canaux les plus ecartes (canal du modele, erreur RMS, amplitude) : 191: 1.36 / 91.76 | 49: 0.89 / 11.55 | 295: 0.71 / 13.65 | 172: 0.68 / 7.21 | 215: 0.68 / 13.00 | 197: 0.64 / 6.28 | 314: 0.62 / 23.28 | 270: 0.55 / 8.18
+ecart de symbole carte / PyTorch : 0 -> 83.8 % | 1 -> 15.8 % | 2 -> 0.3 % | >=3 -> 0.0 %
+symboles non nuls dans les canaux ecartes par la carte : 0.0 par image (en moyenne)
+
+(definition officielle, 200 images)                            PSNR     SSIM        SCORE
+(a) PyTorch float, 320 canaux                                 37.84   0.9470        35.84
+(b) PyTorch float, canaux de la carte seulement (275)         37.84   0.9470        35.84
+(c) latents rendus par la carte                               36.14   0.9409        34.00
+
+perte due au TRI des canaux (b - a) : +0.00 | perte due a la QUANTIFICATION / au FPGA (c - b) : -1.83 | total (c - a) : -1.83
+=> le tri des canaux ne coute presque rien : la perte vient de la quantification int8 / du FPGA.
