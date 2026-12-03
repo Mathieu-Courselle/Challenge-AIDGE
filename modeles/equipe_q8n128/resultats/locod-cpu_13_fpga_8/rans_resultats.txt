@@ -1,0 +1,4 @@
+rans_enc : 200 images, 275 canaux actifs sur 320
+duree symboles + rANS : moyenne 1.399 ms, maximum 1.628 ms par image
+octets compresses     : moyenne 1090.7 (8.88 % de 12288), maximum 2175
+symboles hors table   : 0

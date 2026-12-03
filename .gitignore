@@ -40,3 +40,13 @@ resultats_banc.txt
 board.csv
 recon.bin
 __pycache__/
+modeles/equipe_q8n128/binaires/
+modeles/equipe_q8n128/sol/*.pth.tar
+05_benchmark_carte/rans_enc_carte
+05_benchmark_carte/rans_enc_pc
+05_benchmark_carte/locod_data/*.bin
+05_benchmark_carte/board_data*/
+05_benchmark_carte/__pycache__/
+05_benchmark_carte/balle
+05_benchmark_carte/recon.bin
+05_benchmark_carte/board.csv
