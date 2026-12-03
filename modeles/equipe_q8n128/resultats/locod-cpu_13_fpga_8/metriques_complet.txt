@@ -1,25 +1,25 @@
 modele de reference : affine modele_q8n128.pth.tar + decodeur au sol decodeur_sol_q8n128.pth.tar (320 canaux) ; la carte rend 275 canaux actifs par image
-codage entropique de la carte (rans_enc) : taux calcule sur les 200 flux d'octets rendus par la carte
+codage entropique de la carte (rans_enc) : taux calcule sur les 1248 flux d'octets rendus par la carte
 
-=============== RESULTATS : chaine de l'equipe (locod-cpu + FPGA), 200 images 64x64, mesures sur la carte ===============
+=============== RESULTATS : chaine de l'equipe (locod-cpu + FPGA), 1248 images 64x64, mesures sur la carte ===============
 Metrique                                 Carte            PyTorch float    Ce qui est mesure
 --------------------------------------------------------------------------------------------------------------------------------------------
-Duree de compression (flux + rANS)       0.060 s          -                encodeur g_a (FPGA + CPU, flux de 200 images) + symboles + codage rANS sur la carte (1.399 ms), image brute -> octets
-Duree de compression (flux, moyenne)     0.059 s          -                encodeur g_a par image, FPGA + CPU, 200 images a la chaine (2 mesures), sans codage des octets
+Duree de compression (flux + rANS)       0.060 s          -                encodeur g_a (FPGA + CPU, flux de 1248 images) + symboles + codage rANS sur la carte (1.397 ms), image brute -> octets
+Duree de compression (flux, moyenne)     0.059 s          -                encodeur g_a par image, FPGA + CPU, 1248 images a la chaine (2 mesures), sans codage des octets
 Duree de compression (image seule)       0.067 s          -                encodeur g_a, FPGA + CPU (configuration D), une image, sans codage des octets
 Duree de compression (CPU seul)          0.079 s          -                encodeur g_a, int8 sur les deux coeurs (configuration B), sans FPGA
-Taux de compression                      8.88 %           8.88 %           octets reels du codeur rANS de la carte / 12288 octets bruts, moyenne
-Ecart rANS carte - CompressAI            -2.42 octets     -                taille du flux de la carte moins celle de CompressAI sur les memes latents, moyenne (|ecart| de quelques octets = tables correctes)
-Octets par image                         1090.7           1091.6           moyenne
-PSNR                                     38.25 dB         38.25 dB         image d'origine contre image decodee par g_s de PyTorch (8 bits), moyenne
-SSIM (fenetre 7x7)                       0.9601           0.9601           SSIM a fenetre uniforme 7x7 (reglage skimage), moyenne
-SSIM (gaussienne 11x11)                  0.9584           0.9584           SSIM a fenetre gaussienne 11x11 (reglage pytorch_msssim), moyenne
-SCORE OFFICIEL PSNR x SSIM               36.77            36.78            produit des moyennes : PSNR moyen (3 canaux, uint8) x SSIM gaussien moyen (pytorch_msssim, data_range 1)
-PSNR (moyenne des 3 canaux)              38.37 dB         38.37 dB         PSNR de chaque canal RVB puis moyenne, moyenne sur les images
-Variante : PSNR global x SSIM            36.65            36.66            produit des moyennes avec le PSNR calcule sur la MSE des 3 canaux reunis
-PSNR x SSIM (SSIM 7x7)                   36.78            36.79            moyenne sur les images du produit PSNR x SSIM
-PSNR x SSIM (SSIM gaussienne)            36.73            36.73            moyenne sur les images du produit PSNR x SSIM
-Symboles differents de PyTorch           191.4 / 5120     0                latents arrondis de la carte contre ceux de PyTorch, moyenne
+Taux de compression                      8.83 %           8.84 %           octets reels du codeur rANS de la carte / 12288 octets bruts, moyenne
+Ecart rANS carte - CompressAI            -2.48 octets     -                taille du flux de la carte moins celle de CompressAI sur les memes latents, moyenne (|ecart| de quelques octets = tables correctes)
+Octets par image                         1085.6           1086.8           moyenne
+PSNR                                     38.31 dB         38.31 dB         image d'origine contre image decodee par g_s de PyTorch (8 bits), moyenne
+SSIM (fenetre 7x7)                       0.9605           0.9605           SSIM a fenetre uniforme 7x7 (reglage skimage), moyenne
+SSIM (gaussienne 11x11)                  0.9590           0.9590           SSIM a fenetre gaussienne 11x11 (reglage pytorch_msssim), moyenne
+SCORE OFFICIEL PSNR x SSIM               36.86            36.86            produit des moyennes : PSNR moyen (3 canaux, uint8) x SSIM gaussien moyen (pytorch_msssim, data_range 1)
+PSNR (moyenne des 3 canaux)              38.44 dB         38.44 dB         PSNR de chaque canal RVB puis moyenne, moyenne sur les images
+Variante : PSNR global x SSIM            36.74            36.74            produit des moyennes avec le PSNR calcule sur la MSE des 3 canaux reunis
+PSNR x SSIM (SSIM 7x7)                   36.86            36.86            moyenne sur les images du produit PSNR x SSIM
+PSNR x SSIM (SSIM gaussienne)            36.80            36.80            moyenne sur les images du produit PSNR x SSIM
+Symboles differents de PyTorch           194.3 / 5120     0                latents arrondis de la carte contre ceux de PyTorch, moyenne
 Nombre de parametres                     5494166          5494166          poids et biais des convolutions + GDN (hors tables d'entropie), meme modele
 Memoire du modele (float32)              21462 kB         21462 kB         parametres x 4 octets
 Memoire du modele (int8, estimation)     5841 kB          -                poids de convolution sur 1 octet ; biais et GDN en float32

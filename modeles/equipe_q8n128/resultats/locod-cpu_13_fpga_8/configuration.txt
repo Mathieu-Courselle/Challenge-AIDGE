@@ -1,1 +1,1 @@
-locod-cpu_13 + fpga_8.bin | 200 images
+locod-cpu_13 + fpga_8.bin | 1248 images
