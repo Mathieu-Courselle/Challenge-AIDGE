@@ -1,0 +1,6 @@
+double tampon FPGA : actif (auto-test reussi)
+flux de 1248 images : 75035.3 ms au total, 60.1 ms par image (tuiles conv2 CPU 22592 / FPGA 137152, PART_CPU dynamique)
+latents (1248 x 275x4x4 float32) ecrits dans latents_flux.bin
+double tampon FPGA : actif (auto-test reussi)
+flux de 1248 images : 73517.1 ms au total, 58.9 ms par image (tuiles conv2 CPU 26500 / FPGA 133244, PART_CPU dynamique)
+latents (1248 x 275x4x4 float32) ecrits dans latents_flux.bin
