@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Codeur de Ballé sur PYNQ-Z2 — Solution finale détaillée</title>
+<link rel="stylesheet" href="_style_rapport.css">
+<style>
+@page{size:A4;margin:20mm 16mm 18mm 16mm;
+  @top-left{content:"Challenge AIDGE — Codeur de Ballé sur PYNQ-Z2";font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}
+  @top-right{content:"Solution finale détaillée — v1.0";font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}
+  @bottom-center{content:"Page " counter(page) " / " counter(pages);font-family:"Segoe UI",Arial,sans-serif;font-size:8pt;color:#6b7280}}
+@page :first{@top-left{content:none}@top-right{content:none}@bottom-center{content:none}}
+</style>
+</head>
+<body>
+
+<div class="cover">
+  <div class="band">
+    <div class="kicker">Challenge AIDGE — Viveris / CNES</div>
+    <h1>Codeur d'images de Ballé sur PYNQ-Z2</h1>
+    <div class="st">Solution finale détaillée : modèle optimisé dans Aidge, export Acetone, codeur int8 réparti CPU / FPGA avec LoCod</div>
+  </div>
+  <div>
+    <table>
+      <tr><td>Type de document</td><td>Description technique de référence (document 2 sur 3)</td></tr>
+      <tr><td>Documents associés</td><td>1 — Synthèse ; 3 — Chronologie complète détaillée</td></tr>
+      <tr><td>Modèle</td><td>Codeur g_a de <i>bmshj2018-factorized</i> (CompressAI, qualité 3, N = 128, M = 192)</td></tr>
+      <tr><td>Cible</td><td>PYNQ-Z2 : Zynq-7020 (2 × Cortex-A9 à 650 MHz, NEON ; FPGA Artix-7), 512 Mo DDR3, PetaLinux 2024.1</td></tr>
+      <tr><td>Outils</td><td>Aidge 0.10.1, Aidge Export Acetone 0.4.0a0, LoCod (portage PYNQ-Z2 du projet), Bambu, Vivado 2026.1, SDK PetaLinux 2024.1 (gcc 12.2)</td></tr>
+      <tr><td>État décrit</td><td>Export <code>export_ga_acetone_optim</code> ; programme LoCod <code>aidge_locod_optim</code> avec accélérateur v2 (<code>build/aidge_locod_v2</code>)</td></tr>
+      <tr><td>Version / date</td><td>1.0 — 26 novembre 2026</td></tr>
+    </table>
+    <p class="small" style="margin-top:14px">Ce document décrit l'état final de la solution, au niveau de détail nécessaire pour la comprendre, la reconstruire, la vérifier et la faire évoluer : formats de données, schémas numériques, organisation des boucles, choix d'implémentation et leurs raisons, mesures, limites. L'historique des versions intermédiaires est dans le document 3.</p>
+  </div>
+</div>
+
+<div class="toc">
+<h2>Sommaire</h2>
+<ol>
+<li><a href="#c1">Objet et périmètre</a></li>
+<li><a href="#c2">Architecture d'ensemble</a></li>
+<li><a href="#c3">Le modèle et ses transformations dans Aidge</a></li>
+<li><a href="#c4">L'export Acetone et la bibliothèque noyaux_ga.h</a></li>
+<li><a href="#c5">Schéma numérique du chemin int8</a></li>
+<li><a href="#c6">L'accélérateur FPGA v2</a></li>
+<li><a href="#c7">Le programme CPU (ga_locod_core.c)</a></li>
+<li><a href="#c8">Le mode flux et le partage réglable</a></li>
+<li><a href="#c9">Le générateur gen_ga_locod.py</a></li>
+<li><a href="#c10">Construction, déploiement et utilisation</a></li>
+<li><a href="#c11">Vérifications</a></li>
+<li><a href="#c12">Performances mesurées et modèle de temps</a></li>
+<li><a href="#c13">Limites et pistes d'amélioration</a></li>
+</ol>
+<h3>Annexes</h3>
+<ul style="list-style:none;padding-left:18px;line-height:1.42;font-size:10.2pt">
+<li><a href="#aA">A — Formats de données et coordonnées</a></li>
+<li><a href="#aB">B — Constantes et paramètres réglables</a></li>
+<li><a href="#aC">C — Arborescence des fichiers</a></li>
+<li><a href="#aD">D — Anomalies d'outils et contournements</a></li>
+<li><a href="#aE">E — Glossaire</a></li>
+</ul>
+</div>
+
+<!-- ======================================================== 1 -->
+<h2 class="chap" id="c1">1. Objet et périmètre</h2>
+<p>La solution comporte deux livrables, produits par une même chaîne automatisée :</p>
+<ol>
+<li><b>L'export Acetone optimisé</b> (<code>export_aidge/bmshj2018-factorized/export_ga_acetone_optim/</code>) : le codeur en C flottant, généré par Aidge Export Acetone à partir du graphe optimisé dans Aidge, avec des noyaux de calcul dédiés au Cortex-A9. Son résultat est <b>identique bit à bit</b> à l'exécution du graphe optimisé par le backend CPU d'Aidge. Il ne dépend d'aucun circuit.</li>
+<li><b>Le programme LoCod</b> (<code>locod_sandbox/aidge_locod_optim/ga_locod.c</code> et le circuit associé dans <code>locod_sandbox/build/aidge_locod_v2/</code>) : le même codeur, avec les convolutions conv2, conv4 et conv6 calculées en entiers 8 bits ; conv2 est réparti entre deux accélérateurs FPGA et les deux cœurs ARM. Les poids sont lus dans l'export Acetone, ce qui garde la continuité de la chaîne Aidge → Acetone → LoCod.</li>
+</ol>
+<p>Le périmètre est le <b>codeur g_a</b> (image 64 × 64 → latents). Le codage entropique et le décodeur g_s ne sont utilisés que pour mesurer la qualité (débit en bits par pixel, PSNR).</p>
+
+<h3>1.1 Exigences prises en compte</h3>
+<table>
+<tr><th>Exigence</th><th>Réponse de la solution</th></tr>
+<tr><td>Chaîne imposée Aidge → Acetone → LoCod</td><td>Toutes les transformations du modèle sont faites dans Aidge ; le C est produit par Acetone ; le programme LoCod est généré à partir de l'export Acetone.</td></tr>
+<tr><td>Ne pas dégrader la compression</td><td>Export flottant : 0 symbole transmis différent sur 3,8 millions. Chemin int8 : 0,3110 bpp / 30,434 dB contre 0,3103 / 30,450.</td></tr>
+<tr><td>Mémoire réduite</td><td>Mémoire de travail de l'export : 1,05 Mo ; poids : 4,19 Mo (float) ou ≈ 1 Mo (int8).</td></tr>
+<tr><td>Utiliser le FPGA et optimiser les échanges PS / PL</td><td>2 accélérateurs à poids résidents ; seule l'entrée d'une tâche (15,5 Ko) est écrite en mémoire partagée ; attente programmée sans scrutation continue.</td></tr>
+<tr><td>Résultats vérifiables</td><td>Contrôles intégrés au programme (bit à bit entre modes, référence Python), évaluation sur 1 248 images à chaque génération.</td></tr>
+</table>
+
+<!-- ======================================================== 2 -->
+<h2 class="chap" id="c2">2. Architecture d'ensemble</h2>
+<h3>2.1 Chaîne de production</h3>
+<figure>
+<svg width="660" height="200" viewBox="0 0 660 200" font-family="Segoe UI,Arial" font-size="10">
+  <defs><marker id="m1" markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto"><path d="M0,0 L7,3.5 L0,7 z" fill="#123c69"/></marker></defs>
+  <rect x="5" y="10" width="120" height="50" rx="5" fill="#eef1f5" stroke="#6b7280"/><text x="12" y="30" font-weight="bold">ga.onnx</text><text x="12" y="46">g_a CompressAI, opset 13</text>
+  <rect x="160" y="10" width="200" height="50" rx="5" fill="#e3edf8" stroke="#2a5d8f"/><text x="168" y="30" font-weight="bold">optim_export_acetone.py</text><text x="168" y="46">Aidge (Windows, py_env_aidge)</text>
+  <rect x="400" y="10" width="255" height="50" rx="5" fill="#e3edf8" stroke="#2a5d8f"/><text x="408" y="30" font-weight="bold">export_ga_acetone_optim/</text><text x="408" y="46">forward.c, noyaux_ga.h, paramètres, main.c</text>
+  <rect x="160" y="85" width="200" height="50" rx="5" fill="#edf8f1" stroke="#2e9a5b"/><text x="168" y="105" font-weight="bold">gen_ga_locod.py</text><text x="168" y="121">WSL, venv_compressai</text>
+  <rect x="400" y="85" width="255" height="50" rx="5" fill="#edf8f1" stroke="#2e9a5b"/><text x="408" y="105" font-weight="bold">ga_locod.c (fichier unique, 25 Mo)</text><text x="408" y="121">ga_locod_core.c + noyaux + données</text>
+  <rect x="160" y="150" width="200" height="44" rx="5" fill="#fff4e0" stroke="#d08b16"/><text x="168" y="169" font-weight="bold">run_board.sh → locod.sh</text><text x="168" y="185">Bambu, Vivado, SDK</text>
+  <rect x="400" y="150" width="255" height="44" rx="5" fill="#fff4e0" stroke="#d08b16"/><text x="408" y="169" font-weight="bold">fpga.bin + locod-cpu</text><text x="408" y="185">build/aidge_locod_v2/</text>
+  <g stroke="#123c69" stroke-width="1.5" marker-end="url(#m1)"><line x1="125" y1="35" x2="158" y2="35"/><line x1="360" y1="35" x2="398" y2="35"/><line x1="527" y1="60" x2="300" y2="85"/><line x1="360" y1="110" x2="398" y2="110"/><line x1="527" y1="135" x2="300" y2="150"/><line x1="360" y1="172" x2="398" y2="172"/></g>
+</svg>
+<figcaption>Figure 2.1 — Enchaînement des scripts. Chaque étape lit uniquement la sortie de la précédente.</figcaption>
+</figure>
+
+<h3>2.2 Répartition des calculs dans le programme LoCod</h3>
+<table>
+<tr><th>Étape</th><th>Exécutant</th><th>Format</th><th>MAC</th><th>Implémentation</th></tr>
+<tr><td>conv0 3 → 128, 64×64 → 32×32</td><td>CPU, 2 fils</td><td>pixels uint8 × poids int16 → int32 → float</td><td>9,8 M</td><td><code>conv0_int16</code></td></tr>
+<tr><td>GDN 1 + quantification</td><td>CPU, 2 fils</td><td>float → int8 HWC</td><td>4,1 M</td><td><code>gdn_quant</code> (rapide ou exacte, choisie au démarrage)</td></tr>
+<tr><td>conv2 128 → 128, 32×32 → 16×16</td><td><b>FPGA (2 accél.) + CPU</b></td><td>int8 × int8 → int32 → float</td><td>104,9 M</td><td><code>conv2_fpga_0/1</code> et <code>tuile_cpu</code></td></tr>
+<tr><td>GDN 3 + quantification</td><td>CPU, 2 fils</td><td>float → int8 HWC</td><td>1,6 M</td><td><code>gdn_quant</code></td></tr>
+<tr><td>conv4 128 → 128, 16×16 → 8×8</td><td>CPU, 2 fils</td><td>int8 → int32 → float</td><td>26,2 M</td><td><code>tuile_cpu</code></td></tr>
+<tr><td>GDN 5 + quantification</td><td>CPU, 2 fils</td><td>float → int8 HWC</td><td>0,3 M</td><td><code>gdn_quant</code></td></tr>
+<tr><td>conv6 128 → 53 (complété à 64), 8×8 → 4×4</td><td>CPU, 2 fils</td><td>int8 → int32 → float</td><td>2,7 M</td><td><code>tuile_cpu</code></td></tr>
+</table>
+<p>conv4 et conv6 restent sur le CPU parce que la BRAM du FPGA est occupée à 97 % par les poids de conv2 : y ajouter les poids de conv4 (410 Ko en int8) est impossible, et les relire depuis la DDR coûterait plus cher que de calculer sur le CPU (voir 6.6).</p>
+
+<h3>2.3 Les modes d'exécution</h3>
+<table>
+<tr><th>Mode</th><th>Description</th><th>Usage</th></tr>
+<tr><td>A</td><td>Tout en flottant sur le CPU, mêmes noyaux que l'export Acetone</td><td>Référence exacte (identique à Aidge)</td></tr>
+<tr><td>B</td><td>int8, toutes les convolutions sur le CPU</td><td>Sans FPGA ; base de comparaison</td></tr>
+<tr><td>C</td><td>int8, conv2 entièrement sur le FPGA, conv4 / conv6 sur le CPU</td><td>Mesure du FPGA</td></tr>
+<tr><td>D</td><td>int8, conv2 réparti dynamiquement FPGA + CPU</td><td>Production pour une image (sortie <code>latents.bin</code>)</td></tr>
+<tr><td>E / <code>--flux</code></td><td>Séries d'images, FPGA occupé en continu sur conv2 de l'image suivante</td><td>Production pour une grande image découpée en tuiles</td></tr>
+</table>
+
+<h3>2.4 Plateforme : ce qui conditionne les choix</h3>
+<table class="kv">
+<tr><td>Processeur</td><td>2 × Cortex-A9 à 650 MHz, exécution dans l'ordre, unité NEON 64 bits (une opération vectorielle 128 bits occupe 2 cycles), VFPv3 sans multiplication-addition fusionnée.</td></tr>
+<tr><td>Caches</td><td>L1 données 32 Ko par cœur (4 voies, lignes de 32 octets) ; L2 512 Ko partagé.</td></tr>
+<tr><td>Compilation imposée par LoCod</td><td>Options du SDK : <code>-O2 -pipe -g</code>, sans possibilité d'en ajouter. gcc ne vectorise pas le flottant en NEON sans <code>-ffast-math</code> (10 boucles vectorisées contre 129 avec).</td></tr>
+<tr><td>Bibliothèques</td><td>Pas de libgomp (pas d'OpenMP) ; pthreads disponibles dans la glibc sans option d'édition de liens.</td></tr>
+<tr><td>FPGA</td><td>Artix-7 (53 200 LUT, 140 BRAM de 36 Kb, 220 DSP), horloge 100 MHz fournie par le PS.</td></tr>
+<tr><td>Liaison PS / PL (portage LoCod)</td><td>Registres de commande via AXI GP0 ; accès des accélérateurs à la DDR via un port AXI HP0 64 bits partagé, interface Bambu 32 bits, un mot par accès (≈ 44 cycles à 100 MHz, ≈ 440 ns, mesuré).</td></tr>
+</table>

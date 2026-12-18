@@ -1,0 +1,354 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Cours LoCod</title><link rel="stylesheet" href="_style.css"></head><body>
+<h1>Cours : le co-design CPU/FPGA avec LoCod</h1>
+<div class="sub">Des bases matérielles (CPU, FPGA, SoC, HLS, AXI) jusqu'à la maîtrise de LoCod (CNES / Viveris), pour pouvoir le former et l'utiliser en équipe. Le guide d'installation pas à pas est dans un document séparé : guide_locod.pdf.</div>
+<h3>Plan</h3>
+<ol>
+<li>Pourquoi LoCod existe</li>
+<li>CPU et FPGA : deux façons de calculer</li>
+<li>Le SoC hétérogène (Zynq, NG-Ultra)</li>
+<li>Du C au circuit : HDL et synthèse de haut niveau (HLS)</li>
+<li>Le bus AXI</li>
+<li>Le co-design : comment répartir le travail</li>
+<li>LoCod : architecture logicielle</li>
+<li>LoCod : architecture matérielle</li>
+<li>La vie d'un appel FPGA(), pas à pas</li>
+<li>Écrire du code LoCod</li>
+<li>Le parallélisme multi-accélérateurs</li>
+<li>Limites, pièges et pistes d'amélioration</li>
+<li>LoCod dans le projet (Aidge, modèle de Ballé)</li>
+<li>Exercices pour l'équipe</li>
+<li>Glossaire</li>
+</ol>
+
+<h2>1. Pourquoi LoCod existe</h2>
+<p>Les charges utiles spatiales doivent traiter à bord des données toujours plus volumineuses (meilleures résolutions spatiale, spectrale et temporelle) avec une énergie limitée. Les puces modernes adaptées sont des <b>SoC hétérogènes</b> : sur une même puce, on trouve des <b>cœurs CPU</b> et une zone de <b>FPGA</b>.</p>
+<p>Le problème, c'est que les programmer demande deux expertises (logiciel et matériel), plus la maîtrise des échanges de données entre les deux mondes. Les fabricants ont des outils de co-design (par exemple AMD Vitis), mais ils sont <b>propriétaires</b> (des « boîtes noires », difficiles à déboguer ou à certifier), et certains fabricants n'en ont pas du tout, comme <b>NanoXplore</b>, le fabricant européen du NG-Ultra spatial durci.</p>
+<div class="box key"><b>LoCod</b> (« <b>Lo</b>giciel de <b>Co</b>-<b>d</b>esign »), développé par Viveris pour le CNES entre 2020 et 2023, est un outil <b>open source</b> (GPL v3). <b>Tu écris un seul programme en C, tu indiques par une macro quelles fonctions vont sur le FPGA, et LoCod génère tout le reste</b> : le code CPU, le circuit FPGA et leurs interfaces. Changer la répartition revient à changer une macro.</div>
+<p>Ses quatre exigences initiales :</p>
+<ol>
+<li>basculer facilement une fonction du CPU au FPGA, ou l'inverse ;</li>
+<li>programmer les deux avec un seul langage ;</li>
+<li>supporter NanoXplore ;</li>
+<li>n'utiliser que des briques open source.</li>
+</ol>
+<p>Ces exigences ont conduit à choisir le <b>C</b> comme langage, <b>GCC</b> pour le CPU et <b>PandA/Bambu</b> pour la HLS. OpenCL, OpenMP, SystemC, SpinalHDL, LegUp et TTool ont aussi été évalués.</p>
+<h2>2. CPU et FPGA : deux façons de calculer</h2>
+<h3>2.1 Le CPU : un exécutant séquentiel et universel</h3>
+<p>Un processeur lit des <b>instructions</b> une à une en mémoire (charger, additionner, comparer, sauter…) et les exécute sur un petit nombre d'unités de calcul, à haute fréquence (de 1 à 3 GHz). Il est <b>flexible</b> (n'importe quel programme), mais il fait peu de choses à la fois, et chaque instruction coûte de l'énergie (lecture, décodage, accès aux registres).</p>
+<h3>2.2 Le FPGA : un circuit reconfigurable</h3>
+<p>Un FPGA (Field-Programmable Gate Array) n'exécute pas d'instructions. On y <b>câble un circuit</b> dédié à un calcul. Il contient des milliers de blocs élémentaires qu'on relie entre eux :</p>
+<table>
+<tr><th>Ressource</th><th>Rôle</th></tr>
+<tr><td><b>LUT</b> (Look-Up Table)</td><td>Une petite table de vérité : elle réalise n'importe quelle fonction logique de 4 à 6 entrées</td></tr>
+<tr><td><b>Bascule</b> (flip-flop, FF)</td><td>Mémorise 1 bit à chaque front d'horloge (registres, pipelines)</td></tr>
+<tr><td><b>DSP</b></td><td>Un multiplieur-accumulateur câblé, très efficace pour les convolutions</td></tr>
+<tr><td><b>BRAM</b></td><td>De petites mémoires internes rapides (quelques Ko chacune)</td></tr>
+<tr><td><b>Routage</b></td><td>Les fils programmables qui relient le tout</td></tr>
+</table>
+<p>Le fichier qui décrit ce câblage s'appelle le <b>bitstream</b>. La fréquence est plus basse que sur un CPU (100 à 300 MHz ; LoCod utilise 100 MHz), mais <b>tout se fait en parallèle</b> : 100 multiplieurs peuvent travailler au même cycle, et un pipeline peut produire un résultat par cycle.</p>
+<h3>2.3 La comparaison</h3>
+<table>
+<tr><th></th><th>CPU</th><th>FPGA</th></tr>
+<tr><td>Modèle</td><td>Instructions séquentielles</td><td>Circuit dédié, spatial et parallèle</td></tr>
+<tr><td>Fréquence</td><td>1 à 3 GHz</td><td>100 à 300 MHz</td></tr>
+<tr><td>Point fort</td><td>Contrôle, branches, code irrégulier, flottants</td><td>Calcul régulier massif (filtres, convolutions), latence déterministe, énergie par opération</td></tr>
+<tr><td>Point faible</td><td>Peu de parallélisme</td><td>Code irrégulier, ressources limitées, compilation longue (de quelques minutes à quelques heures)</td></tr>
+<tr><td>Langage</td><td>C, C++</td><td>VHDL, Verilog, ou C via HLS</td></tr>
+</table>
+<div class="box int"><b>Intuition.</b> Le CPU est un cuisinier génial qui fait une chose à la fois, très vite. Le FPGA est une chaîne de montage construite sur mesure : longue à installer, mais qui sort un plat à chaque seconde. On donne au FPGA ce qui se répète des millions de fois de façon régulière, et au CPU tout le reste.</div>
+
+<h2>3. Le SoC hétérogène</h2>
+<h3>3.1 PS et PL</h3>
+<p>Chez Xilinx (Zynq, Zynq UltraScale+), la puce a deux parties :</p>
+<ul>
+<li>le <b>PS</b> (Processing System) : les cœurs ARM (Cortex-A53, et R5 sur UltraScale+), le contrôleur DDR et les périphériques ;</li>
+<li>le <b>PL</b> (Programmable Logic) : le FPGA.</li>
+</ul>
+<p>Les deux sont reliés par des <b>bus AXI</b> internes à très haut débit. Le NanoXplore NG-Ultra suit la même idée : un quadri-cœur ARM Cortex-R52 et un FPGA, durcis aux radiations pour le spatial.</p>
+<h3>3.2 La mémoire et les adresses physiques</h3>
+<p>Le CPU et le FPGA partagent la <b>DDR</b> (la RAM externe). Chaque élément du système (la DDR, les registres d'un périphérique du FPGA) est visible à une <b>adresse physique</b>. Sur l'Ultra96 avec LoCod, les registres de contrôle sont à <code>0xA0000000</code> et la zone d'échange en DDR commence à <code>0x40000000</code>.</p>
+<p>Sous Linux, un programme ne voit que des adresses <b>virtuelles</b>. Pour toucher une adresse physique, il ouvre <code>/dev/mem</code> et appelle <code>mmap()</code>, ce qui demande d'être <b>root</b>. C'est exactement ce que fait la bibliothèque LoCod. En bare-metal (NG-Ultra, sans OS), on écrit directement aux adresses.</p>
+<h3>3.3 Les cartes supportées</h3>
+<table>
+<tr><th>Carte</th><th>Puce</th><th>CPU</th><th>Statut LoCod</th></tr>
+<tr><td>Avnet Ultra96</td><td>Zynq UltraScale+ ZU3EG</td><td>4× Cortex-A53, Linux</td><td>Testée sur carte</td></tr>
+<tr><td>Enclustra Mercury+ XU7</td><td>Zynq UltraScale+ ZU6EG</td><td>4× Cortex-A53, Linux</td><td>Testée (licence Vivado requise)</td></tr>
+<tr><td>TUL PYNQ-Z2</td><td>Zynq-7020</td><td>2× Cortex-A9, Linux</td><td>Testée</td></tr>
+<tr><td>NanoXplore NG-Ultra</td><td>NG-Ultra</td><td>4× Cortex-R52, bare-metal</td><td>Compile ; test sur carte non validé</td></tr>
+</table>
+<h2 class="pb">4. Du C au circuit : HDL et HLS</h2>
+<h3>4.1 Les langages de description matérielle (HDL)</h3>
+<p><b>VHDL</b> et <b>Verilog</b> ne décrivent pas une suite d'actions, mais un <b>circuit</b> : des registres, des opérateurs, et leurs connexions cycle par cycle. C'est puissant, mais long à écrire et à vérifier, et il faut une vraie expertise de concepteur matériel.</p>
+<h3>4.2 La synthèse de haut niveau (HLS)</h3>
+<p>Un outil HLS prend une <b>fonction C</b> et produit automatiquement du VHDL ou du Verilog. Il passe par trois étapes :</p>
+<ol>
+<li><b>Ordonnancement</b> (scheduling) : il décide à quel cycle d'horloge chaque opération s'exécute.</li>
+<li><b>Allocation et liaison</b> (allocation/binding) : il choisit combien d'additionneurs, de multiplieurs et de mémoires instancier, et quelle opération utilise lequel.</li>
+<li><b>Génération du contrôleur</b> : une machine à états (FSM) qui séquence le tout, plus le chemin de données.</li>
+</ol>
+<p>Le résultat est une « IP » (un bloc matériel) avec un port <b>start</b>, un port <b>done</b>, et des ports d'accès mémoire pour les pointeurs.</p>
+<h3>4.3 Bambu (PandA)</h3>
+<p>Bambu est l'outil HLS <b>open source</b> du Politecnico di Milano. LoCod l'utilise en version 0.9.8, dans un Docker. Il s'appuie sur GCC ou Clang pour analyser le C, et supporte une grande partie du langage : pointeurs, structures, tableaux, appels de fonctions.</p>
+<div class="box warn"><b>Ce que la HLS ne sait pas faire</b>, ou fait mal :
+<ul>
+<li>l'allocation dynamique (malloc) ;</li>
+<li>la récursion ;</li>
+<li>les appels système et la libc (printf, fichiers) ;</li>
+<li>les tailles inconnues à la compilation.</li>
+</ul>
+Les <b>float</b> fonctionnent (via FloPoCo) mais consomment beaucoup de ressources. Les <b>entiers et la virgule fixe</b> sont bien plus efficaces.</div>
+<div class="box int"><b>Bien penser HLS :</b> chaque variable devient un registre, chaque opération un opérateur, chaque tableau une mémoire, et chaque boucle une machine à états. Un code C simple et régulier donne un circuit simple et rapide.</div>
+
+<h2>5. Le bus AXI</h2>
+<p><b>AXI</b> (Advanced eXtensible Interface, de la norme AMBA d'ARM) est le bus standard des SoC. Un <b>maître</b> initie les transactions (lecture ou écriture à une adresse) et un <b>esclave</b> y répond. Il y a cinq canaux indépendants :</p>
+<ul>
+<li>l'adresse d'écriture (AW) ;</li>
+<li>les données d'écriture (W) ;</li>
+<li>la réponse d'écriture (B) ;</li>
+<li>l'adresse de lecture (AR) ;</li>
+<li>les données de lecture (R).</li>
+</ul>
+<p>Chaque canal utilise une poignée de main (handshake) VALID/READY.</p>
+<table>
+<tr><th>Variante</th><th>Usage</th><th>Dans LoCod</th></tr>
+<tr><td><b>AXI4</b> (complet)</td><td>Rafales (burst) jusqu'à 256 mots par adresse : gros débits</td><td>Côté interconnexion vers le PS</td></tr>
+<tr><td><b>AXI4-Lite</b></td><td>Un mot par transaction, simple : registres de contrôle</td><td>Les registres de contrôle (esclave) <b>et</b> les accès mémoire des accélérateurs (maîtres)</td></tr>
+<tr><td>AXI4-Stream</td><td>Flux de données sans adresse</td><td>Non utilisé</td></tr>
+</table>
+<div class="box key">Dans LoCod, le CPU est <b>maître</b> sur les registres du FPGA (esclave AXI-Lite) : c'est ainsi qu'il configure et lance les accélérateurs. Chaque accélérateur est à son tour <b>maître</b> AXI-Lite vers la DDR : il va chercher lui-même ses données. Comme c'est de l'AXI-<b>Lite</b>, les accès se font mot de 32 bits par mot de 32 bits, sans rafales. C'est simple, mais le débit est limité.</div>
+<h2>6. Le co-design : comment répartir le travail</h2>
+<h3>6.1 Le partitionnement</h3>
+<p>Un algorithme est un enchaînement de fonctions. <b>Partitionner</b>, c'est décider pour chacune : CPU ou FPGA. L'objectif est de respecter les contraintes (temps, énergie, ressources du FPGA) au moindre effort. Avec LoCod, essayer une répartition coûte seulement une recompilation, d'où l'idée d'<b>exploration d'architectures</b>.</p>
+<h3>6.2 La loi d'Amdahl</h3>
+<div class="f">accélération globale = 1 / ( (1 − f) + f / s )</div>
+<p>Ici, f est la fraction du temps passée dans la partie accélérée, et s son accélération. Si une fonction représente 50 % du temps, même infiniment accélérée, le gain global plafonne à ×2. <b>Il faut donc d'abord profiler</b> pour trouver les fonctions qui dominent le temps total.</p>
+<h3>6.3 Le coût de la communication</h3>
+<div class="f">T_FPGA total = T_copie entrées + T_lancement/synchro + T_calcul FPGA + T_copie sorties</div>
+<p>Une fonction ne vaut la peine d'être déplacée que si <b>T_FPGA total &lt; T_CPU</b>. Les mesures de l'article LoCod sur l'Ultra96 :</p>
+<table>
+<tr><th>Test</th><th>Copie entrées</th><th>Copie sorties</th><th>Traitement + synchro (vu du CPU)</th><th>Calcul pur (vu du FPGA)</th></tr>
+<tr><td>Addition entière</td><td>≈ 18,5 µs</td><td>≈ 9,3 µs</td><td>≈ 100 µs</td><td>≈ 2 µs</td></tr>
+<tr><td>Addition d'images 16×16 en float</td><td>≈ 23,7 µs</td><td>≈ 77,5 µs</td><td>≈ 415 µs</td><td>≈ 367 µs</td></tr>
+</table>
+<div class="box key"><b>La règle pratique :</b> le surcoût fixe d'un appel FPGA est de l'ordre de <b>100 µs</b>. On réserve le FPGA aux fonctions qui font <b>beaucoup de calcul par octet transféré</b> (une forte « intensité arithmétique ») : des convolutions avec beaucoup de canaux, des filtres sur de grandes zones, des boucles longues. Additionner deux nombres sur FPGA est toujours perdant.</div>
+<h3>6.4 Les critères de choix</h3>
+<table>
+<tr><th>Plutôt FPGA</th><th>Plutôt CPU</th></tr>
+<tr><td>Boucles régulières et bornées, calcul entier ou en virgule fixe, beaucoup d'opérations par donnée, besoin de latence déterministe, possibilité de faire tourner plusieurs fonctions en parallèle</td><td>Code avec beaucoup de branches ou de données dépendantes (codage entropique, parsing), flottants complexes (racine, log, exp), entrées/sorties et système de fichiers, petites fonctions appelées souvent</td></tr>
+</table>
+<h2 class="pb">7. LoCod : architecture logicielle</h2>
+<h3>7.1 L'organisation du dépôt</h3>
+<pre>LoCod/
+├── locod.sh              orchestrateur (tout le flot)
+├── install.sh            installe les Docker et ecrit locod_env.sh
+├── locod-core/           partie CPU : Makefile + API (locod.c, locod.h, defs par carte)
+├── submodules/
+│   ├── locod-fpga/       design FPGA generique (VHDL/Verilog) + scripts Vivado / NanoXplore
+│   └── docker/           Dockerfiles : PandA, SDK des cartes, NanoXplore, bancs de test
+├── demo/                 exemples (simple-*, table-*, multi-*, picture-*, use-case-malvar…)
+├── doc/                  locod_operation.md, add_new_target.md
+└── locod-output/         (genere) fpga.bit / fpga.bin / locod-cpu</pre>
+<h3>7.2 Le flot en quatre étapes (<code>locod.sh</code>)</h3>
+<table>
+<tr><th>Étape</th><th>Ce qui se passe</th><th>Outil</th></tr>
+<tr><td>0. Analyse</td><td>Le script lit ton main.c avec <b>grep</b> (pas avec un compilateur) : l'argument de init_locod(…) donne le nombre d'accélérateurs, le premier argument de chaque FPGA(…) donne les fonctions à synthétiser, et le dernier argument donne leur numéro d'accélérateur</td><td>bash</td></tr>
+<tr><td>1. Logiciel</td><td>Copie de main.c dans locod-core/src, puis compilation croisée de main.c et locod.c avec -DTARGET_carte : on obtient l'exécutable <code>locod-cpu</code></td><td>GCC du SDK PetaLinux (Docker)</td></tr>
+<tr><td>2. HLS</td><td>Pour chaque fonction FPGA : bambu --top-fname=fonction -DLOCOD_FPGA, qui produit fonction.v (Verilog)</td><td>Bambu (Docker PandA)</td></tr>
+<tr><td>3. Assemblage</td><td>Copie du gabarit accelerator_template.vhd en accelerator_N.vhd (avec le nom de l'IP Bambu à l'intérieur), puis copie de top_template.vhd en locod_top.vhd (NB_ACCELERATORS remplacé, instances ajoutées)</td><td>sed</td></tr>
+<tr><td>4. Synthèse</td><td>Création du projet, synthèse, placement-routage, puis bitstream</td><td>Vivado (tcl) ou NX Design Suite (python)</td></tr>
+</table>
+<p>Les options utiles : <code>--no-hard</code> saute les étapes 2 à 4 (pour itérer vite sur le logiciel), <code>--no-soft</code> saute l'étape 1, et <code>--check</code> vérifie seulement les dépendances.</p>
+<h3>7.3 Pourquoi <code>#ifndef LOCOD_FPGA</code> ?</h3>
+<p>Le <b>même fichier</b> main.c est lu par deux compilateurs. GCC le compile en entier pour le CPU. Bambu, lui, le compile avec <code>-DLOCOD_FPGA</code> et ne doit voir <b>que les fonctions à synthétiser et leurs structures</b> : l'include de locod.h, le main et les printf ne sont pas synthétisables. D'où les gardes autour de tout ce qui est propre au CPU.</p>
+
+<h2>8. LoCod : architecture matérielle</h2>
+<svg width="680" height="250" viewBox="0 0 680 250" font-family="Segoe UI,Arial" font-size="11">
+<defs><marker id="c" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#333"/></marker></defs>
+<rect x="5" y="20" width="150" height="210" rx="6" fill="#dbe9f6" stroke="#2a5d8f"/><text x="80" y="40" text-anchor="middle" font-weight="bold">PS (CPU ARM)</text>
+<text x="80" y="70" text-anchor="middle">locod-cpu</text><text x="80" y="86" text-anchor="middle">(ton main.c + API)</text>
+<rect x="20" y="160" width="120" height="50" rx="4" fill="#fff" stroke="#333"/><text x="80" y="180" text-anchor="middle">DDR partagée</text><text x="80" y="196" text-anchor="middle">param | result</text>
+<rect x="210" y="20" width="465" height="210" rx="6" fill="#f6f0fb" stroke="#7a4fa0"/><text x="440" y="40" text-anchor="middle" font-weight="bold">PL (FPGA) : locod_top</text>
+<rect x="225" y="55" width="120" height="60" rx="4" fill="#fff" stroke="#333"/><text x="285" y="78" text-anchor="middle">axi_reg</text><text x="285" y="94" text-anchor="middle">registres</text><text x="285" y="108" text-anchor="middle" font-size="9">esclave AXI-Lite</text>
+<rect x="385" y="55" width="160" height="70" rx="4" fill="#fff" stroke="#333"/><text x="465" y="72" text-anchor="middle" font-weight="bold">accelerator_0</text><text x="465" y="88" text-anchor="middle" font-size="10">start_stop_ctrl</text><text x="465" y="102" text-anchor="middle" font-size="10">IP Bambu (ta fonction)</text><text x="465" y="116" text-anchor="middle" font-size="10">master_memory_ctrl</text>
+<rect x="385" y="135" width="160" height="35" rx="4" fill="#fff" stroke="#333"/><text x="465" y="157" text-anchor="middle">accelerator_1 … N</text>
+<rect x="565" y="70" width="100" height="90" rx="4" fill="#fff" stroke="#333"/><text x="615" y="105" text-anchor="middle">axi_</text><text x="615" y="120" text-anchor="middle">interconnect</text>
+<line x1="155" y1="80" x2="223" y2="80" stroke="#333" marker-end="url(#c)"/><text x="190" y="72" text-anchor="middle" font-size="9">AXI-Lite</text>
+<line x1="345" y1="85" x2="383" y2="85" stroke="#333" marker-end="url(#c)"/><text x="364" y="78" text-anchor="middle" font-size="9">start</text>
+<line x1="545" y1="90" x2="563" y2="100" stroke="#333" marker-end="url(#c)"/><line x1="545" y1="152" x2="563" y2="135" stroke="#333" marker-end="url(#c)"/>
+<path d="M615 160 L615 215 L142 215" fill="none" stroke="#333" marker-end="url(#c)"/><text x="400" y="210" text-anchor="middle" font-size="9">AXI : les accélérateurs lisent et écrivent directement en DDR</text>
+</svg>
+<h3>8.1 La carte des registres (vue par le CPU)</h3>
+<table>
+<tr><th>Registre (index d'un mot de 32 bits)</th><th>Sens</th><th>Contenu</th></tr>
+<tr><td>0</td><td>CPU → FPGA</td><td>Contrôle : bit 2n = <b>start</b> de l'accélérateur n, bit 2n+1 = <b>reset</b></td></tr>
+<tr><td>2n+1</td><td>CPU → FPGA</td><td>Adresse physique des <b>param</b> de l'accélérateur n</td></tr>
+<tr><td>2n+2</td><td>CPU → FPGA</td><td>Adresse physique des <b>result</b> de l'accélérateur n</td></tr>
+<tr><td>2N+1</td><td>FPGA → CPU</td><td>État : bit n = <b>end</b> (l'accélérateur n a fini)</td></tr>
+<tr><td>2N+2+n</td><td>FPGA → CPU</td><td>Durée du dernier calcul de n, en cycles (×10 ns à 100 MHz)</td></tr>
+</table>
+<p class="small">N est le nombre d'accélérateurs passé à init_locod. Le détail est dans locod-fpga/src/axi_reg/doc/axi_reg.md.</p>
+<h3>8.2 Les blocs</h3>
+<table>
+<tr><th>Bloc</th><th>Rôle</th></tr>
+<tr><td><b>axi_reg</b></td><td>La banque de registres ci-dessus, en esclave AXI4-Lite</td></tr>
+<tr><td><b>accelerator_N</b></td><td>Généré à partir d'un gabarit : il enveloppe l'IP Bambu et contient les deux blocs suivants</td></tr>
+<tr><td><b>start_stop_ctrl</b></td><td>Démarre, réinitialise et détecte la fin de l'IP ; compte les cycles (durée mémorisée) ; propose un mode auto-restart</td></tr>
+<tr><td><b>IP Bambu</b></td><td>Ta fonction C devenue circuit. Elle reçoit les adresses de param et result, et accède à la mémoire par une interface générique</td></tr>
+<tr><td><b>master_memory_ctrl</b></td><td>Traduit cette interface générique en transactions <b>AXI4-Lite maître</b> vers la DDR</td></tr>
+<tr><td><b>axi_interconnect</b> et adaptateurs</td><td>Regroupent les N maîtres en un seul accès vers le port mémoire du PS, et convertissent entre AXI4 et AXI-Lite</td></tr>
+<tr><td><b>top spécifique à la carte</b></td><td>Bloc processeur Zynq (Vivado) ou top_ngultra.vhd : horloges, resets, adresses</td></tr>
+</table>
+<p>Chaque bloc a sa documentation (doc/) et son banc de test (tb/, avec cocotb et GHDL ou Verilator) dans locod-fpga/src.</p>
+<h2 class="pb">9. La vie d'un appel FPGA(), pas à pas</h2>
+<p>Prenons <code>FPGA(conv, &amp;p, &amp;r, 0);</code> puis <code>wait_accelerator(&amp;r, 0);</code>.</p>
+<table>
+<tr><th>#</th><th>Côté CPU (bibliothèque locod.c)</th><th>Côté FPGA</th></tr>
+<tr><td>0</td><td><code>init_locod(N)</code> (appelé une fois) : ouvre /dev/mem, mappe les registres, écrit 0xAAAAAAAA puis 0 dans le registre 0 (reset de tous les accélérateurs)</td><td>Tous les accélérateurs sont remis à zéro</td></tr>
+<tr><td>1</td><td><code>init_accelerator_memory</code> : réserve sizeof(p)+sizeof(r) octets en DDR à l'adresse suivante <b>alignée sur 4 Kio</b>, et les mappe</td><td>–</td></tr>
+<tr><td>2</td><td><code>cp_param_and_result_to_accel_memory</code> : memcpy de p puis de r vers cette zone</td><td>–</td></tr>
+<tr><td>3</td><td><code>start_accelerator</code> : écrit l'adresse de param dans le registre 1 et celle de result dans le registre 2, puis envoie une impulsion sur le bit 0 du registre 0</td><td>start_stop_ctrl reçoit start et lance l'IP Bambu ; le compteur de cycles démarre</td></tr>
+<tr><td>4</td><td><b>Retour immédiat</b> : le CPU est libre (il peut lancer d'autres accélérateurs, ou calculer)</td><td>L'IP lit ses entrées en DDR via AXI, calcule, puis écrit ses sorties en DDR</td></tr>
+<tr><td>5</td><td><code>wait_accelerator</code> : boucle de polling sur le bit 0 du registre d'état (avec une pause de POLL_PERIOD_US)</td><td>L'IP signale sa fin : le bit end passe à 1 et la durée est mémorisée</td></tr>
+<tr><td>6</td><td>memcpy du result depuis la DDR vers ta variable r</td><td>–</td></tr>
+<tr><td>7</td><td><code>get_time_ns_FPGA(0)</code> = cycles × (10⁹ / 100 MHz)</td><td>–</td></tr>
+</table>
+<div class="box warn"><b>Ce qu'il faut retenir :</b>
+<ul>
+<li>La variable <code>r</code> n'est <b>pas</b> mise à jour tant qu'on n'a pas appelé wait_accelerator. C'est une copie.</li>
+<li>Le FPGA travaille sur une <b>copie en DDR</b> des structures : modifier <code>p</code> après l'appel FPGA() n'a aucun effet sur le calcul en cours.</li>
+<li>Le CPU attend par <b>polling</b> (une boucle active), pas par interruption.</li>
+</ul></div>
+
+<h2>10. Écrire du code LoCod</h2>
+<h3>10.1 Les règles</h3>
+<ol>
+<li>La fonction FPGA s'écrit <code>void f(struct P *param, struct R *result)</code> : exactement ces deux arguments, des pointeurs vers des <b>structures</b>.</li>
+<li>Pas de pointeur dans les structures. Les tableaux sont de <b>taille fixe</b>, connue à la compilation.</li>
+<li>Le code de la fonction doit être synthétisable : boucles bornées, pas de malloc, pas de libc, et de préférence des entiers.</li>
+<li>L'include de locod.h, le main et tout le code propre au CPU sont entourés de <code>#ifndef LOCOD_FPGA</code>.</li>
+<li>On appelle <code>init_locod(N)</code> avant tout appel FPGA(), avec N ≥ le plus grand numéro d'accélérateur + 1, écrit en <b>nombre littéral</b>.</li>
+<li><code>FPGA(fonction, &amp;param, &amp;result, numero)</code> tient sur <b>une ligne</b>, avec un <b>numéro littéral</b> (le script le lit avec grep).</li>
+<li>On récupère les résultats avec <code>wait_accelerator(&amp;result, numero)</code>, et on finit par <code>deinit_locod()</code>.</li>
+</ol>
+<h3>10.2 Le squelette type</h3>
+<pre>#ifndef LOCOD_FPGA
+#include "locod.h"
+#include &lt;stdio.h&gt;
+#endif
+
+#define N 64
+struct param_f  { int in[N]; int gain; };      /* entrees : taille fixe, pas de pointeur */
+struct result_f { int out[N]; };               /* sorties */
+
+void f(struct param_f *param, struct result_f *result) {   /* synthetisable */
+    int i;
+    for (i = 0; i &lt; N; i++)
+        result-&gt;out[i] = param-&gt;in[i] * param-&gt;gain;
+}
+
+#ifndef LOCOD_FPGA
+int main(void) {
+    static struct param_f p;  static struct result_f r_fpga, r_cpu;
+    /* ... remplir p ... */
+    init_locod(1);
+    FPGA(f, &amp;p, &amp;r_fpga, 0);          /* sur FPGA, accelerateur 0 */
+    wait_accelerator(&amp;r_fpga, 0);
+    CPU(f, &amp;p, &amp;r_cpu);                /* reference sur CPU */
+    /* comparer r_fpga et r_cpu, afficher get_time_ns_FPGA(0) */
+    deinit_locod();
+    return 0;
+}
+#endif</pre>
+<h3>10.3 Les erreurs fréquentes</h3>
+<table>
+<tr><th>Symptôme</th><th>Cause probable</th></tr>
+<tr><td>Bambu échoue sur printf, stdio ou locod.h</td><td>Il manque <code>#ifndef LOCOD_FPGA</code> autour du code CPU</td></tr>
+<tr><td>Le mauvais nombre d'accélérateurs est généré</td><td>Un #define ou une variable est utilisé dans init_locod ou dans FPGA(…, n), ou un appel FPGA est commenté ou coupé sur plusieurs lignes</td></tr>
+<tr><td>Le résultat est toujours à zéro</td><td>wait_accelerator est oublié, ou r est lu avant</td></tr>
+<tr><td>init_locod renvoie -1</td><td>Le programme n'est pas lancé en root (accès à /dev/mem), ou le bitstream n'est pas chargé (fpgautil)</td></tr>
+<tr><td>Plantage ou débordement de pile</td><td>De grosses structures sont déclarées en local : il faut les mettre en static</td></tr>
+<tr><td>La mémoire s'épuise dans une boucle</td><td>FPGA() est appelé à chaque itération : chaque appel réserve une nouvelle zone de DDR</td></tr>
+<tr><td>Le design ne tient pas dans le FPGA</td><td>Trop de float, des tableaux trop grands, ou trop d'accélérateurs</td></tr>
+</table>
+<h2>11. Le parallélisme multi-accélérateurs</h2>
+<p>Chaque fonction FPGA devient <b>son propre circuit</b>, avec son propre maître AXI. Comme FPGA() n'est pas bloquant, on peut lancer plusieurs accélérateurs puis attendre :</p>
+<pre>init_locod(3);
+FPGA(filtre_haut, &amp;p0, &amp;r0, 0);     /* les trois demarrent quasi simultanement */
+FPGA(filtre_bas,  &amp;p1, &amp;r1, 1);
+FPGA(stats,       &amp;p2, &amp;r2, 2);
+calcul_cpu_independant();           /* le CPU travaille pendant ce temps */
+wait_accelerator(&amp;r1, 1);           /* on recupere dans l'ordre souhaite */
+wait_accelerator(&amp;r2, 2);
+wait_accelerator(&amp;r0, 0);</pre>
+<p>Les dépendances se gèrent <b>à la main</b> : si l'accélérateur 2 a besoin du résultat du 0, il faut attendre le 0, copier son résultat dans les param du 2, puis lancer le 2. L'article montre jusqu'à <b>8 accélérateurs</b> sur l'Ultra96. La limite réelle est la taille du FPGA, et aussi la bande passante mémoire partagée, puisque tous passent par l'interconnexion.</p>
+
+<h2>12. Limites, pièges et pistes d'amélioration</h2>
+<table>
+<tr><th>Limite actuelle</th><th>Conséquence</th><th>Piste d'amélioration</th></tr>
+<tr><td>Accès mémoire en AXI-Lite, mot par mot</td><td>Débit faible pour les gros tableaux</td><td>Passer en AXI4 avec rafales, ou charger les données en BRAM (voir les démos *-bram)</td></tr>
+<tr><td>Bambu lancé en -O0, sans directives</td><td>Pas de pipeline ni de déroulage : le circuit est lent</td><td>Ajouter des options Bambu (-O2, pipelining) dans BAMBU_OPT</td></tr>
+<tr><td>Copie complète des structures par memcpy à chaque appel</td><td>Surcoût d'environ 10 à 100 µs</td><td>Regrouper les calculs dans un seul appel ; travailler sur des tuiles plus grosses</td></tr>
+<tr><td>Polling actif</td><td>Le CPU est occupé pendant l'attente</td><td>Utiliser des interruptions, ou faire du travail utile avant wait</td></tr>
+<tr><td>La mémoire partagée n'est jamais libérée avant deinit</td><td>Fuite en cas d'appels répétés</td><td>Réutiliser les zones ; modifier locod.c</td></tr>
+<tr><td>Analyse du C par grep</td><td>Contraintes de syntaxe (littéraux, une ligne)</td><td>Respecter les conventions ; outillage plus robuste</td></tr>
+<tr><td>get_time_ns_FPGA renvoie un int</td><td>Débordement au-delà d'environ 2,1 s</td><td>Lire directement le nombre de cycles</td></tr>
+<tr><td>NG-Ultra : non validé sur carte</td><td>Risque sur la cible spatiale</td><td>Suivre le dépôt et valider en interne</td></tr>
+</table>
+<div class="box"><b>Les alternatives</b> : AMD Vitis (Vitis HLS + XRT) et SpaceStudio sont commerciaux et plus optimisés, mais fermés. LoCod se distingue par l'<b>open source</b>, la <b>traçabilité</b> et le support de <b>NanoXplore</b>. C'est la même philosophie qu'Aidge, côté IA.</div>
+
+<h2>13. LoCod dans le projet (Aidge, modèle de Ballé)</h2>
+<pre>Reseau entraine (PyTorch / CompressAI)
+   -&gt; ONNX
+   -&gt; Aidge : quantification INT8, ordonnancement, generation de C/C++ autonome
+   -&gt; adaptation au format LoCod (struct param/result, tuiles de taille fixe)
+   -&gt; LoCod : convolutions lourdes sur FPGA, controle + codage entropique sur CPU
+   -&gt; SoC (Zynq UltraScale+ puis NG-Ultra)</pre>
+<ul>
+<li><b>Les bons candidats FPGA</b> : les convolutions de gₐ (encodeur), en INT8, découpées en tuiles. Il y a beaucoup de multiplications-accumulations par octet, donc l'intensité arithmétique est forte.</li>
+<li><b>Les bons candidats CPU</b> : le codage arithmétique ou rANS (séquentiel, plein de branches), la GDN si sa racine et sa division coûtent trop en HLS, et le contrôle général.</li>
+<li><b>La méthode</b> :
+  <ol>
+  <li>tout faire tourner sur CPU ;</li>
+  <li>profiler ;</li>
+  <li>déplacer la fonction la plus coûteuse ;</li>
+  <li>vérifier FPGA == CPU ;</li>
+  <li>mesurer ;</li>
+  <li>recommencer.</li>
+  </ol></li>
+</ul>
+<p>Dans <code>locod_sandbox/example/main.c</code>, une couche « conv 3×3 stride 2 + ReLU » et une quantification sont déjà placées sur le FPGA, avec une estimation du débit sur le CPU. C'est le squelette de ce travail.</p>
+<h2>14. Exercices pour l'équipe</h2>
+<ol>
+<li><b>Simulation.</b> Lancer <code>locod_sandbox/run_sim.sh</code>, puis expliquer chaque ligne affichée (adresses, alignement sur 4 Kio, nombre de latents nuls, bpp).</li>
+<li><b>Bascule.</b> Dans example/main.c, remplacer <code>FPGA(quantize, …, 1)</code> par <code>CPU(quantize, …)</code>. Que faut-il changer d'autre ? (Le wait_accelerator du 1, et éventuellement init_locod.)</li>
+<li><b>Règle des littéraux.</b> Remplacer le numéro 0 par un <code>#define ACC_CONV 0</code>. Pourquoi la simulation marche-t-elle encore, alors que locod.sh générerait un mauvais design ?</li>
+<li><b>HLS.</b> Lancer <code>hls_only.sh</code>, puis ouvrir conv3x3_s2.v. Repérer les ports start/done et l'interface mémoire. Comparer avec une version en float.</li>
+<li><b>Rentabilité.</b> Avec les chiffres du §6.3, à partir de quelle taille d'image une convolution 3×3 sur FPGA devient-elle plus rapide que sur le CPU ? (Mesurer d'abord T_CPU par pixel sur la carte.)</li>
+<li><b>Parallélisme.</b> Couper l'image en 4 tuiles, et lancer 4 accélérateurs de convolution en parallèle (même fonction, numéros 0 à 3). Attention aux bords des tuiles.</li>
+<li><b>Lecture du matériel.</b> Dans locod-fpga, retrouver dans top_template.vhd et axi_reg.vhd la correspondance avec la carte des registres du §8.1.</li>
+</ol>
+
+<h2>15. Glossaire</h2>
+<table>
+<tr><th style="width:24%">Terme</th><th>Définition</th></tr>
+<tr><td>SoC</td><td>System on Chip : CPU, FPGA, contrôleurs et mémoire sur une même puce</td></tr>
+<tr><td>PS / PL</td><td>Processing System (les CPU) / Programmable Logic (le FPGA), chez Xilinx</td></tr>
+<tr><td>FPGA</td><td>Un circuit logique reconfigurable</td></tr>
+<tr><td>LUT, FF, DSP, BRAM</td><td>Les ressources du FPGA : logique, bascules, multiplieurs, mémoires internes</td></tr>
+<tr><td>Bitstream</td><td>Le fichier de configuration du FPGA (.bit, .bin, .nxb)</td></tr>
+<tr><td>HDL (VHDL, Verilog)</td><td>Les langages de description de circuits</td></tr>
+<tr><td>HLS</td><td>High-Level Synthesis : la conversion de C en circuit</td></tr>
+<tr><td>Bambu / PandA</td><td>L'outil HLS open source utilisé par LoCod</td></tr>
+<tr><td>IP</td><td>Un bloc matériel réutilisable (ici, une fonction C synthétisée)</td></tr>
+<tr><td>AXI, AXI-Lite</td><td>Le bus standard des SoC ; sa version simplifiée, sans rafales</td></tr>
+<tr><td>Maître / esclave</td><td>Celui qui initie les transactions / celui qui y répond</td></tr>
+<tr><td>Accélérateur</td><td>Dans LoCod, une fonction C placée sur le FPGA, avec son contrôleur et son accès mémoire</td></tr>
+<tr><td>/dev/mem, mmap</td><td>Le moyen pour un programme Linux d'accéder aux adresses physiques</td></tr>
+<tr><td>Polling</td><td>Attendre en relisant un registre en boucle</td></tr>
+<tr><td>Partitionnement / co-design</td><td>Répartir les fonctions entre CPU et FPGA</td></tr>
+<tr><td>Intensité arithmétique</td><td>Le nombre d'opérations par octet transféré : un critère clé pour l'accélération</td></tr>
+<tr><td>PetaLinux SDK</td><td>La chaîne de compilation croisée Linux pour les cartes Xilinx</td></tr>
+<tr><td>Bare-metal</td><td>Un programme sans système d'exploitation (le NG-Ultra dans LoCod)</td></tr>
+</table>
+<p class="small">Sources : Coggiola et al., « LoCod: an Open-Source Hardware/Software Co-Design Tool for SoC/FPGA », 4S 2024, Proc. SPIE 13546 ; dépôts github.com/viveris/LoCod et github.com/viveris/locod-fpga ; Ferrandi et al., « Bambu », DAC 2021 ; ARM AMBA AXI Protocol Specification.</p>
+</body></html>

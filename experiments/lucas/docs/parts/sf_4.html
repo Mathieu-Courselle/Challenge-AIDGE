@@ -1,0 +1,264 @@
+
+<!-- ======================================================== 8 -->
+<h2 class="chap" id="c8">8. Le mode flux et le partage réglable</h2>
+<h3>8.1 Principe</h3>
+<p>Pour une seule image, le FPGA ne travaille que pendant conv2 (≈ 30 ms sur 65). Pour une série d'images (cas réel : une grande image découpée en tuiles 64 × 64), il peut calculer conv2 de l'image suivante pendant que le CPU termine la précédente.</p>
+<figure>
+<svg width="660" height="150" viewBox="0 0 660 150" font-family="Segoe UI,Arial" font-size="9.5">
+  <text x="5" y="40" font-weight="bold">CPU</text><text x="5" y="100" font-weight="bold">FPGA</text>
+  <rect x="45" y="25" width="70" height="24" fill="#e3edf8" stroke="#2a5d8f"/><text x="50" y="41">conv0+GDN n+1</text>
+  <rect x="115" y="25" width="45" height="24" fill="#cfe0f3" stroke="#2a5d8f"/><text x="118" y="41">aide n</text>
+  <rect x="160" y="25" width="80" height="24" fill="#e3edf8" stroke="#2a5d8f"/><text x="165" y="41">GDN/conv4/6 n</text>
+  <rect x="240" y="25" width="70" height="24" fill="#e3edf8" stroke="#2a5d8f"/><text x="245" y="41">conv0+GDN n+2</text>
+  <rect x="310" y="25" width="45" height="24" fill="#cfe0f3" stroke="#2a5d8f"/><text x="313" y="41">aide n+1</text>
+  <rect x="355" y="25" width="80" height="24" fill="#e3edf8" stroke="#2a5d8f"/><text x="360" y="41">GDN/conv4/6 n+1</text>
+  <rect x="45" y="85" width="115" height="24" fill="#edf8f1" stroke="#2e9a5b"/><text x="50" y="101">conv2 de l'image n</text>
+  <rect x="160" y="85" width="195" height="24" fill="#edf8f1" stroke="#2e9a5b"/><text x="165" y="101">conv2 de l'image n+1</text>
+  <rect x="355" y="85" width="195" height="24" fill="#edf8f1" stroke="#2e9a5b"/><text x="360" y="101">conv2 de l'image n+2</text>
+  <text x="45" y="135" fill="#555">« aide n » : les 2 fils CPU prennent par la fin les tâches de conv2 de l'image n qui restent, puis attendent les tâches FPGA en cours.</text>
+</svg>
+<figcaption>Figure 8.1 — Recouvrement des étapes en mode flux (proportions indicatives).</figcaption>
+</figure>
+
+<h3>8.2 Mise en œuvre</h3>
+<ul>
+<li><b>Double tampon</b> : activations <code>h1[2]</code> et sorties <code>z2[2]</code> indexées par la parité de l'image ; deux travaux (<code>job_t</code>), chacun avec sa <code>couche_t</code> de conv2 (2 listes × 16 tâches) et un compteur de tâches terminées.</li>
+<li><b>Fil FPGA</b> (<code>fil_fpga_flux</code>) : pour chaque accélérateur libre, prend la tâche du début de la liste de l'image publiée la plus ancienne (<code>choisir_job</code>), la lance, attend, range le résultat, signale la fin (<code>tache_finie</code>). S'il n'y a rien à faire, il attend sur une variable de condition.</li>
+<li><b>Fil principal</b>, pour l'image n : conv0 + GDN de l'image n+1 ; lancement de 2 fils d'aide (<code>aide_cpu_flux</code>) sur conv2 de l'image n ; attente de la fin des 32 tâches ; publication de l'image n+1 ; GDN, conv4, GDN, conv6 de l'image n.</li>
+<li><b>Priorité</b> : le fil FPGA est créé en <code>SCHED_FIFO</code> (priorité 10) si les droits le permettent (root sur la carte), sinon en priorité normale. L'attente programmée (7.6) évite qu'il consomme un cœur.</li>
+<li><b>Entrées</b> : 16 copies de l'image courante (mode E, comparé bit à bit au mode D), ou une liste de fichiers (<code>--flux</code>, latents écrits à la suite dans <code>latents_flux.bin</code>).</li>
+</ul>
+
+<h3>8.3 Partage réglable : PART_CPU</h3>
+<p>La variable d'environnement <code>PART_CPU</code> (fraction de 0 à 1) réserve au CPU cette part des tâches de conv2 de chaque image : le FPGA ne prend une tâche que s'il en reste plus que la réserve dans sa liste (réserve = arrondi(PART_CPU × 16) par liste). Sans la variable, la répartition est entièrement dynamique.</p>
+<pre>./locod-cpu --flux img1.png img2.png img3.png          # repartition dynamique
+PART_CPU=0.33 ./locod-cpu --flux img*.png               # un tiers de conv2 pour le CPU</pre>
+
+<h3>8.4 État des mesures</h3>
+<table class="num">
+<tr><th>Mesure sur la carte</th><th>Temps par image</th><th>Tuiles conv2 CPU / FPGA</th></tr>
+<tr><td>Mode D (une image)</td><td>65,2 ms</td><td>120 / 44</td></tr>
+<tr><td>Mode E, première version (16 images)</td><td>70,1 ms</td><td>160 / 1 888</td></tr>
+<tr><td><code>--flux</code>, première version (20 images, 3 passages)</td><td>77,5 à 77,7 ms</td><td>≈ 100 / 2 460</td></tr>
+<tr><td>Version avec attente programmée et <code>PART_CPU</code></td><td colspan="2">non mesurée ; estimation 48 à 55 ms</td></tr>
+</table>
+<p>Dans la première version, le fil FPGA temps réel interrogeait l'accélérateur en boucle avec <code>usleep(1)</code> ; pour un fil temps réel, Linux n'applique pas de regroupement des réveils (pas de « timer slack ») : il se réveillait des dizaines de milliers de fois par seconde et occupait un cœur. Les étapes CPU prenaient ≈ 65 ms au lieu de 37 et le FPGA avait déjà pris presque toutes les tâches quand le CPU arrivait à conv2. L'attente programmée corrige la cause ; <code>PART_CPU</code> permet de forcer un partage si nécessaire.</p>
+
+<!-- ======================================================== 9 -->
+<h2 class="chap" id="c9">9. Le générateur gen_ga_locod.py</h2>
+<p>Environnement : WSL, <code>venv_compressai</code> (PyTorch, CompressAI). Durée : quelques minutes (calibration et évaluation sur 1 248 images).</p>
+<ol>
+<li><b>Lecture des poids dans l'export Acetone</b> (fichiers de paramètres, valeurs hexadécimales exactes) ; reconstruction d'un modèle PyTorch équivalent, vérifié contre la sortie de référence de l'export (écart 1,2·10<sup>−5</sup>).</li>
+<li><b>Calibration</b> : 1 000 images d'apprentissage tirées avec une graine fixe ; centile 99,99 par canal → <code>S_ACT</code>, <code>INV_S</code>.</li>
+<li><b>Quantification</b> : poids compensés et int8 par canal de sortie (<code>W2Q</code>, <code>W4Q</code>, <code>W6Q</code> complété à 64 canaux, échelles <code>SC2</code>, <code>SC4</code>, <code>SC6</code>) ; conv0 en int16 (<code>W0Q16</code>, <code>S0C</code>).</li>
+<li><b>Évaluation</b> sur DataSet/test avec le modèle d'entropie et le décodeur g_s de CompressAI : g_a d'origine, optimisé flottant, optimisé int8 → <code>quantif_resultats.json</code>.</li>
+<li><b>Assemblage</b> de <code>ga_locod.c</code> : <code>ga_locod_core.c</code> + <code>noyaux_ga.h</code> de l'export + <code>lecture_image.c</code> + données.</li>
+<li><b>Contrôle</b> : le texte <code>FPGA(</code> doit apparaître exactement 2 fois.</li>
+</ol>
+<table>
+<tr><th>Données générées</th><th>Taille</th><th>Usage</th></tr>
+<tr><td><code>W0</code>, <code>B0</code>, <code>W2F</code>, <code>W4F</code>, <code>W6F</code>, <code>B2/B4/B6</code></td><td>float</td><td>mode A</td></tr>
+<tr><td><code>W0Q16</code>, <code>S0C</code></td><td>9 600 int16, 128 float</td><td>conv0 entier</td></tr>
+<tr><td><code>W2Q</code>, <code>W4Q</code>, <code>W6Q</code></td><td>409 600 + 409 600 + 204 800 int8</td><td>FPGA (format [o][ci][25]) ; réordonnés en HWC au démarrage pour le CPU</td></tr>
+<tr><td><code>SC2/SC4/SC6</code>, <code>INV_S</code></td><td>float</td><td>déquantification, quantification</td></tr>
+<tr><td><code>GDN_ROW/COL/VAL/BETA</code> × 3</td><td>15 077 coefficients</td><td>GDN creux</td></tr>
+<tr><td><code>MEDIANES</code>, <code>IMG_TEST</code>, <code>Y_FLOAT_REF</code>, <code>Y_INT8_REF</code></td><td>—</td><td>contrôles</td></tr>
+</table>
+
+<!-- ======================================================== 10 -->
+<h2 class="chap" id="c10">10. Construction, déploiement et utilisation</h2>
+<h3>10.1 Régénérer l'ensemble</h3>
+<pre># 1. Export Acetone (Windows, PowerShell)
+cd D:\aidge_project\export_aidge\bmshj2018-factorized
+..\..\py_env_aidge\Scripts\python.exe optim_export_acetone.py
+
+# 2. Programme LoCod (Ubuntu)
+cd /mnt/d/aidge_project/locod_sandbox/aidge_locod_optim
+. ~/aidge_project/venv_compressai/bin/activate
+python3 gen_ga_locod.py
+
+# 3. Essai sur PC sans LoCod
+gcc -DSANS_LOCOD -O2 -pthread ga_locod.c -lm -o pc && ./pc
+
+# 4. Circuit et programme pour la carte (environ 11 minutes)
+rsync -a /mnt/d/aidge_project/locod_sandbox/aidge_locod_optim/ ~/aidge_project/locod_sandbox/aidge_locod_optim/
+cd ~/aidge_project/locod_sandbox
+BAMBU_OPTIM="-O3 --clock-period=7" ./run_board.sh pynqz2 aidge_locod_optim/ga_locod.c</pre>
+<p>Si seule la partie CPU change, le circuit reste valable : il suffit de recompiler <code>locod-cpu</code> avec le SDK (options identiques à <code>locod.sh</code> : <code>-O2 -DTARGET_pynqz2</code>, édition de liens avec <code>locod.c</code>).</p>
+<h3>10.2 Sur la carte</h3>
+<pre>fpgautil -b fpga.bin                     # circuit v2 (une fois apres demarrage)
+chmod +x locod-cpu
+./locod-cpu                              # image de test integree, controles complets
+./locod-cpu image.png latents.bin        # une image 64x64 (PNG, PPM P6 ou .bin)
+./locod-cpu --flux a.png b.png c.png     # serie d'images -> latents_flux.bin
+PART_CPU=0.3 ./locod-cpu --flux *.png    # partage force</pre>
+<p>Le programme et le circuit forment un couple : le <code>locod-cpu</code> v2 n'est compatible qu'avec le <code>fpga.bin</code> v2 (2 accélérateurs). Les noms de fichiers sont libres ; l'extension des images d'entrée détermine leur format.</p>
+
+<!-- ======================================================== 11 -->
+<h2 class="chap" id="c11">11. Vérifications</h2>
+<table>
+<tr><th>Contrôle</th><th>Où</th><th>Résultat</th></tr>
+<tr><td>Graphe optimisé / origine (backend CPU Aidge)</td><td>optim_export_acetone.py</td><td>écart 7,6·10<sup>−6</sup> sur les canaux actifs</td></tr>
+<tr><td>Export C / Aidge</td><td>main.c de l'export ; PC et ARM</td><td class="ok">écart 0</td></tr>
+<tr><td>Symboles transmis, flottant</td><td>gen_ga_locod.py, 1 248 images</td><td class="ok">0 / 3 833 856 différents</td></tr>
+<tr><td>B = C = D = E (int8)</td><td>programme, à chaque exécution</td><td class="ok">identiques bit à bit (PC, simulation, QEMU, carte)</td></tr>
+<tr><td>Mode A / référence Python flottante</td><td>image de test intégrée</td><td class="ok">0 symbole différent</td></tr>
+<tr><td>Mode D / référence Python int8</td><td>image de test intégrée</td><td class="ok">écart 0 (tolérance de 2 symboles prévue pour le GDN rapide)</td></tr>
+<tr><td>Accélérateur v2 / tuiles CPU</td><td>simulation LoCod, PC</td><td class="ok">identiques</td></tr>
+<tr><td>Circuit</td><td>Vivado</td><td class="ok">timing +0,167 ns, synchro de fpga.bin 66 55 99 AA</td></tr>
+<tr><td>Qualité sur la carte</td><td>scripts de l'équipe, 20 images</td><td>29,42 dB contre 29,44 dB (PyTorch)</td></tr>
+</table>
+<p>Outils de vérification : compilation PC sans LoCod (<code>-DSANS_LOCOD</code>), simulation LoCod (<code>sim/locod_sim.c</code>), binaire ARM du SDK exécuté sous QEMU avec la copie du système de la carte, simulation au cycle près Bambu + Verilator (<code>cycles_v2/mesure_v2.sh</code>), lecture de l'assembleur ARM généré (<code>-S</code>) pour les boucles critiques.</p>
+
+<!-- ======================================================== 12 -->
+<h2 class="chap" id="c12">12. Performances mesurées et modèle de temps</h2>
+<h3>12.1 Mesures finales sur la carte</h3>
+<table class="num">
+<tr><th>Mode</th><th>Temps par image</th></tr>
+<tr><td>A — flottant (2 fils)</td><td>294 ms (565 ms sur 1 fil)</td></tr>
+<tr><td>B — int8, CPU seul</td><td>71,9 ms</td></tr>
+<tr><td>C — int8, conv2 sur FPGA seul</td><td>101,2 ms</td></tr>
+<tr><td><b>D — int8, CPU + FPGA</b></td><td><b>65,1 ms</b></td></tr>
+</table>
+<h3>12.2 Où passe le temps (mode B, dernières mesures détaillées)</h3>
+<table class="num">
+<tr><th>Étape</th><th>Temps</th><th>Débit</th></tr>
+<tr><td>conv0 (entiers)</td><td>5,3 ms</td><td>1,85 G MAC/s</td></tr>
+<tr><td>GDN + quantification (3 couches)</td><td>≈ 15 ms</td><td>calcul flottant creux + 1/√</td></tr>
+<tr><td>conv2</td><td>39,8 ms</td><td>2,6 G MAC/s (2 cœurs)</td></tr>
+<tr><td>conv4</td><td>10 à 15 ms</td><td>—</td></tr>
+<tr><td>conv6</td><td>1,5 ms</td><td>—</td></tr>
+</table>
+<h3>12.3 Modèle de temps</h3>
+<p>Débits mesurés pour conv2, en tâches de 64 canaux : CPU r<sub>C</sub> = 2 / 2,66 ≈ 0,75 tâche/ms (2 fils) ; FPGA r<sub>F</sub> = 2 / 4,49 ≈ 0,45 tâche/ms (2 accélérateurs). conv2 comporte 32 tâches.</p>
+<div class="f">T<sub>conv2</sub>(D) ≈ 32 / (r<sub>C</sub> + r<sub>F</sub>) ≈ 27 ms &nbsp;(mesuré ≈ 30 à 32 ms)</div>
+<div class="f">T<sub>D</sub> ≈ T<sub>conv0+GDN</sub> (≈ 20) + T<sub>conv2</sub> (≈ 30) + T<sub>conv4+conv6</sub> (≈ 13) ≈ 63 à 65 ms</div>
+<p>En flux, avec T<sub>autre</sub> ≈ 37 ms de travail CPU hors conv2 par image et le FPGA occupé en permanence :</p>
+<div class="f">T<sub>flux</sub> ≈ (32 + r<sub>C</sub> · T<sub>autre</sub>) / (r<sub>C</sub> + r<sub>F</sub>) ≈ 49 ms par image</div>
+<p>Part du FPGA attendue : r<sub>F</sub> · T<sub>flux</sub> ≈ 22 tâches sur 32. Plancher d'un modèle à 150 M MAC sur cette plateforme avec ces débits : ≈ 40 ms.</p>
+
+<!-- ======================================================== 13 -->
+<h2 class="chap" id="c13">13. Limites et pistes d'amélioration</h2>
+<h3>13.1 Limites connues</h3>
+<ul>
+<li>La version finale du mode flux (attente programmée, <code>PART_CPU</code>) n'a pas encore été mesurée sur la carte.</li>
+<li>Le FPGA lit la DDR un mot de 32 bits à la fois (interface Bambu de LoCod) : ≈ 1,9 ms de lecture pour 2 ms de calcul par tâche.</li>
+<li>BRAM à 97 % : impossible d'ajouter les poids de conv4, et la fréquence est bloquée à 100 MHz par le routage.</li>
+<li>Le GDN reste en flottant sur le CPU (≈ 15 ms).</li>
+<li>Le codage entropique n'est pas intégré au programme LoCod (l'équipe dispose d'un codeur rANS dans son propre banc).</li>
+<li>Le code suppose 128 canaux (constante <code>CIN</code>, tailles de tampons, accélérateur) et des images 64 × 64.</li>
+<li>Les options de compilation du programme CPU sont imposées par LoCod ; <code>NB_THREADS</code> et <code>NB_TRAVAILLEURS</code> se règlent dans le source.</li>
+</ul>
+<h3>13.2 Pistes, de la plus rentable à la plus coûteuse</h3>
+<table>
+<tr><th>Piste</th><th>Principe</th><th>Gain attendu</th><th>Effort</th></tr>
+<tr><td>Mesurer le flux corrigé, régler <code>PART_CPU</code></td><td>3 passages : dynamique, 0,25, 0,33</td><td>≈ 50 ms / image</td><td>faible</td></tr>
+<tr><td>Fils de calcul permanents</td><td>éviter ≈ 10 créations de fils par image</td><td>1 à 3 ms</td><td>faible</td></tr>
+<tr><td>Intégrer le codeur rANS</td><td>chaîne complète image → octets à bord</td><td>preuve de compression mesurée</td><td>moyen</td></tr>
+<tr><td>GDN en entiers ou approché</td><td>réduire les ≈ 15 ms flottants</td><td>5 à 10 ms</td><td>moyen</td></tr>
+<tr><td>Modèle ré-entraîné à 64 canaux</td><td>MAC ÷ 4 ; poids de conv2/4/6 (≈ 260 Ko) tous résidents dans le FPGA</td><td>≈ 10 à 15 ms / image</td><td>élevé</td></tr>
+<tr><td>Affinage tenant compte de l'int8</td><td>simulation de la quantification pendant l'entraînement</td><td>réduit les 0,7 % de symboles modifiés</td><td>moyen</td></tr>
+<tr><td>Lecture DDR 64 bits / en rafales</td><td>modifier l'enveloppe matérielle de LoCod</td><td>FPGA ≈ 2 fois plus rapide</td><td>élevé</td></tr>
+<tr><td>Accélérateur à DSP (réseau systolique)</td><td>hors interface LoCod / Bambu</td><td>10 à 30 G MAC/s</td><td>très élevé, hors outils imposés</td></tr>
+</table>
+<h3>13.3 Ré-entraînement à 64 canaux : démarche</h3>
+<ol>
+<li>Modèle <code>FactorizedPrior(N=64, M=96 ou 128)</code> ; perte L = R + λ · 255² · MSE avec λ = 0,0067 (celui de la qualité 3), ajusté pour comparer à débit égal.</li>
+<li>Initialisation par élagage du modèle à 128 canaux (64 canaux les plus importants par couche), éventuellement complétée par une distillation (le modèle à 128 canaux sert de référence pour les latents et les reconstructions).</li>
+<li>DataSet/train (9 633 images) avec retournements et rotations de 90° ; Adam 10<sup>−4</sup> puis 10<sup>−5</sup>, optimiseur auxiliaire pour les quantiles du modèle d'entropie ; lots de 32 à 64.</li>
+<li>Évaluation bpp / PSNR sur DataSet/test, comparée à 0,3103 bpp / 30,45 dB.</li>
+<li>Reprise de la chaîne : export ONNX, optim_export_acetone.py (inchangé), générateur et programme LoCod paramétrés pour 64 canaux, nouvel accélérateur avec les trois convolutions résidentes.</li>
+</ol>
+
+<!-- ======================================================== ANNEXES -->
+<h2 class="chap" id="aA">Annexe A — Formats de données et coordonnées</h2>
+<table>
+<tr><th>Donnée</th><th>Format</th><th>Taille</th></tr>
+<tr><td>Image d'entrée</td><td>pixels 0..255, [3][64][64] ; flottant = p / 255</td><td>12 288 octets</td></tr>
+<tr><td>z0, z2, z4 (sorties de convolution)</td><td>float [C][H][W]</td><td>512 Ko, 128 Ko, 32 Ko</td></tr>
+<tr><td>h1, h3, h5 (activations int8)</td><td>HWC bordé de 2 : [(H+4)][(W+4)][128]</td><td>165 888, 51 200, 18 432 octets</td></tr>
+<tr><td>Poids FPGA (<code>W2Q</code>…)</td><td>int8 [o][ci][25]</td><td>3 200 octets par canal de sortie</td></tr>
+<tr><td>Poids CPU (<code>W2H</code>…)</td><td>int8 [o][25][ci]</td><td>idem</td></tr>
+<tr><td>Entrée d'une tâche FPGA</td><td>mots 32 bits [11][11][32] (4 canaux par mot)</td><td>15 488 octets</td></tr>
+<tr><td>Résultat d'une tâche / d'une tuile</td><td>int32 [canal][4][4]</td><td>4 096 / 1 024 octets</td></tr>
+<tr><td>Latents</td><td>float [53][4][4], canal k = canal <code>canaux_actifs[k]</code> de y</td><td>3 392 octets</td></tr>
+</table>
+<p><b>Coordonnées d'une tâche.</b> Tâche t de la liste a : tuile spatiale s = t mod (nt²), avec nt = OH / 4 ; coin de la tuile dans le tampon bordé : ligne 8·(s div nt), colonne 8·(s mod nt). Groupes de 16 canaux : g = (a · par_liste / nt² + t div nt²) · gpt + i.</p>
+
+<h2 id="aB">Annexe B — Constantes et paramètres réglables</h2>
+<table>
+<tr><th>Nom</th><th>Valeur</th><th>Où / comment</th></tr>
+<tr><td>Seuil des canaux morts</td><td>Σ|w| &lt; 0,1</td><td>optim_export_acetone.py (<code>SEUIL_MORT</code>)</td></tr>
+<tr><td>Seuil sur γ</td><td>≤ 10<sup>−6</sup></td><td>optim_export_acetone.py (<code>SEUIL_GAMMA</code>)</td></tr>
+<tr><td>Calibration</td><td>1 000 images, centile 99,99, graine 0</td><td>gen_ga_locod.py</td></tr>
+<tr><td><code>NB_THREADS</code></td><td>2</td><td>compilation (noyaux)</td></tr>
+<tr><td><code>NB_TRAVAILLEURS</code></td><td>2</td><td>compilation (fils de tuiles)</td></tr>
+<tr><td><code>PART_CPU</code></td><td>absente (dynamique)</td><td>variable d'environnement (mode flux)</td></tr>
+<tr><td><code>N_FLUX</code></td><td>16</td><td>compilation (mode E)</td></tr>
+<tr><td><code>GDN_BLOC</code> / <code>GQ_BLOC</code></td><td>32 / 16 pixels</td><td>noyaux_ga.h / ga_locod_core.c</td></tr>
+<tr><td>Attente du FPGA</td><td>85 % de la durée moyenne</td><td><code>attendre_fpga</code></td></tr>
+<tr><td>Moyenne glissante des durées</td><td>0,8 / 0,2</td><td><code>noter_duree</code></td></tr>
+<tr><td>Priorité des fils de calcul en mode D</td><td>nice 10</td><td><code>travailleur_cpu</code></td></tr>
+<tr><td>Priorité du fil FPGA en flux</td><td>SCHED_FIFO 10</td><td><code>encoder_flux</code></td></tr>
+<tr><td>Bambu</td><td><code>-O3 --clock-period=7</code></td><td>variable <code>BAMBU_OPTIM</code></td></tr>
+</table>
+
+<h2 id="aC">Annexe C — Arborescence des fichiers</h2>
+<pre>export_aidge/bmshj2018-factorized/
+├── ga.onnx                        codeur d'origine
+├── optim_export_acetone.py        optimisation Aidge + export Acetone
+├── etude_canaux_morts.py          etude des canaux latents morts
+├── canaux_morts_compressai.json   resultat de l'etude
+├── etude_gamma.py                 etude des seuils sur gamma
+├── noyaux_acetone/                noyaux_ga.h, conv2d_rapide.jinja, gdn.jinja, README_export.md
+└── export_ga_acetone_optim/       export genere
+
+locod_sandbox/aidge_locod_optim/
+├── ga_locod_core.c                programme LoCod (source)
+├── lecture_image.c                lecture PNG / PPM / .bin
+├── gen_ga_locod.py                generateur de ga_locod.c
+├── ga_locod.c                     fichier unique pour locod.sh (genere)
+├── quantif_resultats.json         echelles et qualite
+├── canaux_latents.json            correspondance des canaux
+└── cycles_v2/                     simulations Bambu de l'accelerateur v2
+
+locod_sandbox/build/aidge_locod_v2/
+├── fpga.bin, locod-cpu            fichiers pour la carte
+└── rapport_timing.txt, rapport_utilisation.txt</pre>
+
+<h2 id="aD">Annexe D — Anomalies d'outils et contournements</h2>
+<table>
+<tr><th>Outil</th><th>Anomalie</th><th>Contournement</th></tr>
+<tr><td>Aidge 0.10 / Acetone 0.4</td><td>mémoire comptée 4 fois (octets remultipliés)</td><td><code>memoire_optimisee</code></td></tr>
+<tr><td>Acetone 0.4</td><td>gabarit <code>Pad</code> faux en 4D</td><td>garder <code>PaddedConv2D</code></td></tr>
+<tr><td>Acetone 0.4</td><td><code>generate_libdnn</code> passe <code>outputs_dtype</code> pour les entrées</td><td>sans effet ici</td></tr>
+<tr><td>Acetone 0.4</td><td>Makefile en <code>-O0 -g</code> ; <code>mem[]</code> sans alignement</td><td>compilation directe ; accès non alignés</td></tr>
+<tr><td>Aidge 0.10</td><td>nœuds fusionnés sans nom refusés par l'export</td><td>nommage par le script</td></tr>
+<tr><td>LoCod</td><td>recopie de la structure de paramètres complète à chaque lancement</td><td>écriture directe de l'entrée</td></tr>
+<tr><td>LoCod</td><td>scrutation par <code>usleep(1)</code> : un cœur consommé par un fil temps réel</td><td>sommeil programmé avant interrogation</td></tr>
+<tr><td>LoCod</td><td>repérage textuel de <code>FPGA(</code> et <code>init_locod(</code></td><td>contrôle par le générateur</td></tr>
+<tr><td>Bambu</td><td>estimation de période optimiste (7 ns visés, ≈ 9,8 ns réels)</td><td>marge de période ; vérification Vivado</td></tr>
+<tr><td>gcc 12 (ARM, -O2)</td><td>tableau de vecteurs NEON gardé en mémoire dans une boucle</td><td>accumulateurs nommés ; vérification de l'assembleur</td></tr>
+<tr><td>QEMU</td><td>temps sans rapport avec la carte (NEON flottant émulé lentement)</td><td>mesures uniquement sur la carte</td></tr>
+</table>
+
+<h2 id="aE">Annexe E — Glossaire</h2>
+<table class="kv">
+<tr><td>AXI GP0 / HP0</td><td>ports du Zynq : registres du FPGA / accès du FPGA à la DDR</td></tr>
+<tr><td>Bambu</td><td>synthèse de haut niveau C → Verilog utilisée par LoCod</td></tr>
+<tr><td>BRAM</td><td>mémoire interne du FPGA (140 blocs de 36 Kb)</td></tr>
+<tr><td>bpp, PSNR</td><td>débit en bits par pixel ; rapport signal sur bruit de crête</td></tr>
+<tr><td>CSR</td><td>format creux : débuts de ligne, colonnes et valeurs non nulles</td></tr>
+<tr><td>GDN</td><td>normalisation divisive généralisée des modèles de Ballé</td></tr>
+<tr><td>HWC / CHW</td><td>rangement pixel par pixel (canaux contigus) / canal par canal</td></tr>
+<tr><td>MAC</td><td>multiplication-accumulation</td></tr>
+<tr><td>Méta-opérateur</td><td>nœud Aidge regroupant un sous-graphe</td></tr>
+<tr><td>NEON</td><td>unité vectorielle ARM (4 flottants ou 16 octets par vecteur 128 bits)</td></tr>
+<tr><td>nice, SCHED_FIFO</td><td>priorité ordinaire abaissée ; ordonnancement temps réel Linux</td></tr>
+<tr><td>Symbole</td><td>entier round(y − médiane) codé et transmis</td></tr>
+<tr><td>Tâche, tuile</td><td>64 canaux × 4×4 pixels (FPGA, conv2) ; 16 canaux × 4×4 pixels (CPU)</td></tr>
+<tr><td>WNS</td><td>marge du chemin le plus lent ; positive : timing respecté</td></tr>
+</table>
+
+</body>
+</html>

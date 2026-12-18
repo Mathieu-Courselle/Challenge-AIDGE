@@ -1,0 +1,264 @@
+<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Guide LoCod</title>
+<style>
+@page{size:A4;margin:16mm 14mm}
+body{font-family:"Segoe UI",Calibri,Arial,sans-serif;font-size:10.5pt;line-height:1.45;color:#1d1d1f;background:#fff}
+h1{font-size:22pt;color:#123c69;margin:0 0 4px}
+h2{font-size:15pt;color:#123c69;border-bottom:2px solid #123c69;padding-bottom:2px;margin-top:22px;page-break-after:avoid}
+h3{font-size:12pt;color:#2a5d8f;margin-top:14px;page-break-after:avoid}
+pre{background:#f3f4f6;border:1px solid #dde;padding:7px 9px;border-radius:4px;white-space:pre-wrap;font-family:Consolas,monospace;font-size:9pt;page-break-inside:avoid}
+code{font-family:Consolas,monospace;font-size:9.3pt;background:#f3f4f6;padding:0 3px}
+table{border-collapse:collapse;width:100%;margin:8px 0;font-size:9.5pt}
+th,td{border:1px solid #c8ccd2;padding:4px 6px;vertical-align:top;text-align:left}
+th{background:#e3e9f0} tr{page-break-inside:avoid}
+.box{border-left:4px solid #d08b16;background:#fdf5e6;padding:7px 11px;margin:9px 0;page-break-inside:avoid}
+.key{border-left-color:#b03a48;background:#fbeef0}
+.ok{border-left-color:#2e9a5b;background:#edf8f1}
+.sub{color:#555}
+</style></head><body>
+
+<h1>LoCod : installation, exemple et fonctionnement interne</h1>
+<div class="sub">Guide de reprise du projet <code>aidge_project</code> sur un nouveau PC Linux. Il couvre ce qui a été installé, les commandes utilisées, l'exemple CPU/FPGA et le fonctionnement de chaque module de LoCod.</div>
+
+<div class="box ok"><b>État actuel :</b> LoCod est cloné, l'exemple compile et tourne <b>en simulation</b> sur PC. <b>La chaîne LoCod réelle (Bambu, Vivado, carte) n'a pas encore tourné.</b> Il lui manque Linux, Docker, Vivado 2022.2 et une carte avec son SDK.</div>
+
+<h2>0. Migration vers le nouveau PC (Linux)</h2>
+<p>Copier tout le dossier <code>aidge_project</code> (clé USB, git ou réseau). Points d'attention :</p>
+<table>
+<tr><th>Élément</th><th>Sur le nouveau PC</th></tr>
+<tr><td><code>LoCod/</code></td><td>Il est réutilisable, mais il vaut mieux le re-cloner proprement sous Linux, car les fins de ligne et les droits d'exécution peuvent avoir changé : voir §1, étapes 2 et 3.</td></tr>
+<tr><td><code>LoCod/.venv_tools/</code></td><td><b>Ne marche que sous Windows</b> : il faut le supprimer. Sous Linux, on utilise simplement <code>gcc</code>.</td></tr>
+<tr><td><code>py_env_aidge/</code></td><td><b>Déjà cassé</b> : il pointe vers <code>C:\Users\lucas\...\Python313</code>. Il faut le recréer : <code>python3 -m venv py_env_aidge</code>, puis réinstaller Aidge.</td></tr>
+<tr><td><code>locod_sandbox/</code></td><td>Il se réutilise tel quel : c'est l'exemple, la simulation et les scripts.</td></tr>
+<tr><td><code>docs/</code></td><td>Les articles (Ballé 2017, LoCod, Aidge) et ce guide.</td></tr>
+</table>
+<p>Sous Linux, pour compiler directement la simulation :</p>
+<pre>cd aidge_project/locod_sandbox
+mkdir -p build
+gcc -std=c11 -O2 -Wall -I sim example/main.c sim/locod_sim.c -lm -o build/locod-sim
+./build/locod-sim</pre>
+<p>Pour Vivado, privilégier <b>Ubuntu 20.04 ou 22.04 en natif</b>, qui sont les versions supportées par Vivado 2022.x. Avec ça, on n'a plus besoin de WSL.</p>
+<h2>1. Ce qui a été fait, commande par commande</h2>
+<h3>1) Vérifier l'environnement</h3>
+<pre>wsl.exe -l -v ; which docker gcc make ; git --version</pre>
+<p>Résultat sur l'ancien PC : ni WSL, ni Docker, ni compilateur C. Il y avait git, Python 3.12, et 84 Go libres.</p>
+
+<h3>2) Cloner LoCod</h3>
+<pre>cd aidge_project
+git clone --depth 1 https://github.com/viveris/LoCod.git</pre>
+<p><code>--depth 1</code> ne récupère que la dernière version, sans l'historique.</p>
+
+<h3>3) Les sous-modules et la demande d'autorisation GitHub</h3>
+<pre>git -c safe.directory=* submodule update --init --recursive</pre>
+<ul>
+<li><code>safe.directory</code> : git refuse un dépôt situé sur un disque dont il ne reconnaît pas le propriétaire. La sécurité n'a été levée que pour cette commande. Ce n'est en principe pas nécessaire sous Linux, sur ton propre disque.</li>
+<li><code>LoCod-docker-sdk-pynq-z2</code> <b>n'existe pas publiquement</b> (erreur 404). Git croit à un dépôt privé et demande une connexion GitHub. <b>Il n'y a rien à autoriser</b> : il faut annuler.</li>
+<li>Les autres sous-modules pointent vers des commits <b>qui n'existent plus</b> sur GitHub. C'est une erreur du dépôt LoCod. On les clone donc directement :</li>
+</ul>
+<pre>export GIT_TERMINAL_PROMPT=0        # aucune demande d'identifiants
+cd LoCod
+rm -rf submodules/locod-fpga submodules/docker/LoCod-docker-PandA submodules/docker/LoCod-docker-sdk-ultra96
+git clone --depth 1 https://github.com/viveris/locod-fpga.git               submodules/locod-fpga
+git clone --depth 1 https://github.com/viveris/LoCod-docker-PandA.git       submodules/docker/LoCod-docker-PandA
+git clone --depth 1 https://github.com/viveris/LoCod-docker-sdk-ultra96.git submodules/docker/LoCod-docker-sdk-ultra96
+# Optionnel selon la cible :
+#   https://github.com/viveris/LoCod-docker-sdk-enclustra.git
+#   https://github.com/viveris/LoCod-docker-sdk-ngultra.git
+#   https://github.com/viveris/LoCod-docker-nanoxplore.git
+#   https://github.com/viveris/LoCod-docker-fpga-tb.git</pre>
+
+<h3>4) Le compilateur C local (Windows uniquement)</h3>
+<pre>python -m venv LoCod/.venv_tools
+LoCod/.venv_tools/Scripts/python.exe -m pip install ziglang</pre>
+<p>Le paquet <code>ziglang</code> contient un compilateur C complet (<code>zig cc</code>), installé dans le dossier sans toucher au système. <b>Sous Linux, c'est inutile</b> : <code>sudo apt install gcc make</code> suffit.</p>
+
+<h3>5) Le bac à sable <code>locod_sandbox/</code></h3>
+<table>
+<tr><th>Fichier</th><th>Rôle</th></tr>
+<tr><td><code>example/main.c</code></td><td>L'exemple, au format LoCod officiel, utilisable tel quel avec <code>locod.sh</code></td></tr>
+<tr><td><code>sim/locod.h</code>, <code>sim/locod_sim.c</code></td><td>La simulation PC de l'API LoCod : mémoire partagée, registres, polling</td></tr>
+<tr><td><code>run_sim.sh</code></td><td>Compile et lance la simulation</td></tr>
+<tr><td><code>setup_wsl.sh</code></td><td>Sous Ubuntu : installe Docker et construit l'image PandA/Bambu</td></tr>
+<tr><td><code>hls_only.sh</code></td><td>Lance seulement l'étape HLS (C → Verilog) pour chaque fonction <code>FPGA()</code>, sans Vivado</td></tr>
+<tr><td><code>run_board.sh</code></td><td>Lance la chaîne complète <code>locod.sh</code> (Docker + Vivado 2022.2 + SDK de la carte)</td></tr>
+</table>
+
+<h3>6) Compiler et exécuter</h3>
+<pre>./run_sim.sh
+# = zig cc -std=c11 -O2 -I sim example/main.c sim/locod_sim.c -lm
+#   (-I sim : le locod.h de simulation passe AVANT le vrai)</pre>
+
+<h2>2. L'exemple et son résultat</h2>
+<p>C'est un mini-encodeur à la Ballé :</p>
+<ul>
+<li>l'<b>accélérateur 0</b> (FPGA) applique une convolution 3×3 de stride 2 avec une ReLU, sur une image 32×32, en virgule fixe Q8 ;</li>
+<li>l'<b>accélérateur 1</b> (FPGA) quantifie avec round(y/16) ;</li>
+<li>le <b>CPU</b> estime le débit par l'entropie de Shannon.</li>
+</ul>
+<pre>[sim] acc 0 (conv3x3_s2) : param @DDR+0x000000 (4136 o), result @DDR+0x001028 (1024 o)
+Verification FPGA == CPU : OK
+[sim] acc 1 (quantize)   : param @DDR+0x002000 (1024 o), result @DDR+0x002400 (1028 o)
+Latents nuls : 221 / 256
+Debit estime : 254.9 bits pour 1024 pixels = 0.249 bpp (contre 8 bpp brut)</pre>
+<ul>
+<li><code>FPGA(...)</code> et <code>CPU(...)</code> donnent un résultat identique : c'est la bascule CPU/FPGA.</li>
+<li>L'alignement mémoire sur 4 Kio est le même que sur une vraie carte (0x2000).</li>
+<li><b>Ce que la simulation ne montre pas</b> : le vrai parallélisme entre accélérateurs, les vrais temps FPGA, et le respect des limites de Bambu.</li>
+</ul>
+<h3>Structure du code (<code>example/main.c</code>)</h3>
+<pre>#ifndef LOCOD_FPGA            /* Bambu ne voit pas ce bloc */
+#include "locod.h"
+#endif
+
+struct param_conv  { int img[32][32]; int w[3][3]; int bias; };  /* entrees */
+struct result_conv { int y[16][16]; };                            /* sorties */
+void conv3x3_s2(struct param_conv *param, struct result_conv *result) { ... }
+
+struct param_quant  { int y[16][16]; };
+struct result_quant { int q[16][16]; int nb_zeros; };
+void quantize(struct param_quant *param, struct result_quant *result) { ... }
+
+#ifndef LOCOD_FPGA
+int main(void) {
+    init_locod(2);                                /* 2 accelerateurs */
+    FPGA(conv3x3_s2, &amp;p_conv, &amp;r_conv, 0);        /* lance, non bloquant */
+    wait_accelerator(&amp;r_conv, 0);                  /* attend + recupere */
+    CPU(conv3x3_s2, &amp;p_conv, &amp;r_conv_cpu);         /* meme fonction sur CPU */
+    FPGA(quantize, &amp;p_quant, &amp;r_quant, 1);
+    wait_accelerator(&amp;r_quant, 1);
+    deinit_locod();
+}
+#endif</pre>
+<h2>3. LoCod en détail, module par module</h2>
+<h3>3.1 Vue d'ensemble</h3>
+<pre>main.c --+-(1) locod-core : GCC croise (SDK Docker) -------------&gt; locod-cpu (executable ARM)
+         +-(2) Bambu HLS (Docker PandA) : 1 fonction FPGA() -&gt; 1 .v
+         +-(3) generation VHDL : accelerator_N.vhd + locod_top.vhd (templates + sed)
+         +-(4) synthese : Vivado (Xilinx) / NXDesignSuite (NanoXplore) -&gt; fpga.bit / .bin / .nxb</pre>
+<p>Tout est orchestré par <b>un seul script bash, <code>locod.sh</code></b>, qui analyse le C avec <code>grep</code>.</p>
+
+<h3>3.2 <code>locod.sh</code>, l'orchestrateur</h3>
+<ul>
+<li>Ses options : <code>-t cible</code>, <code>-f main.c</code>, <code>--no-soft</code> (pas d'exécutable), <code>--no-hard</code> (pas de bitstream), <code>--check</code> (vérifier les dépendances).</li>
+<li><b>Il « comprend » ton code avec des expressions régulières, pas avec un compilateur</b> :
+  <ul>
+  <li>le texte entre <code>init_locod(</code> et <code>)</code> donne le nombre d'accélérateurs ;</li>
+  <li>le texte entre <code>FPGA(</code> et la première virgule donne le nom des fonctions ;</li>
+  <li>le nombre placé juste avant la parenthèse fermante de <code>FPGA(...)</code> donne le numéro d'accélérateur.</li>
+  </ul></li>
+<li>Conséquences : <b>le numéro d'accélérateur et l'argument de init_locod doivent être des nombres littéraux</b> (pas de #define ni de variable), un appel <code>FPGA(</code> placé en commentaire sera quand même pris en compte, et chaque appel FPGA doit tenir sur une ligne.</li>
+<li>Il charge <code>locod_env.sh</code>, créé par <code>install.sh</code>, qui contient les noms des images Docker et les licences NanoXplore.</li>
+</ul>
+<h3>3.3 <code>locod-core</code>, la partie CPU</h3>
+<ul>
+<li>C'est un projet Makefile. Le script y copie ton fichier sous le nom <code>src/main.c</code>, puis compile <code>main.c</code> et <code>locod.c</code> avec <code>-DTARGET_&lt;cible&gt;</code>.</li>
+<li>La compilation se fait dans le <b>Docker SDK de la carte</b> : PetaLinux aarch64 pour Ultra96 et Enclustra, armhf pour PYNQ-Z2, arm-none-eabi en bare-metal pour NG-Ultra.</li>
+<li>Les fichiers <code>&lt;cible&gt;_defs.h</code> contiennent les adresses propres à chaque carte. Pour l'Ultra96 : registres en <code>0xA0000000</code>, mémoire partagée en <code>0x40000000</code>, FPGA à 100 MHz, polling toutes les 1 µs.</li>
+</ul>
+<table>
+<tr><th>Fonction de l'API</th><th>Ce qu'elle fait réellement</th></tr>
+<tr><td><code>init_locod(n)</code></td><td>Ouvre <code>/dev/mem</code> (<b>il faut être root</b> sur la carte), mappe les registres AXI avec mmap, puis réinitialise les accélérateurs (écrit 0xAAAAAAAA puis 0 dans le registre 0)</td></tr>
+<tr><td>macro <code>FPGA(f,p,r,n)</code></td><td>Enchaîne init_accelerator_memory (réserve la taille des deux structures, alignée sur 4 Kio, et la mappe), cp_param_and_result_to_accel_memory (memcpy vers la mémoire partagée) et start_accelerator (écrit les adresses physiques dans les registres 2n+1 et 2n+2, puis envoie une impulsion sur le bit 2n du registre 0). <b>L'appel n'est pas bloquant.</b></td></tr>
+<tr><td>macro <code>CPU(f,p,r)</code></td><td>Fait simplement f(p,r), mais impose la même signature que la version FPGA</td></tr>
+<tr><td><code>wait_accelerator(r,n)</code></td><td>Fait du polling sur le bit n du registre d'état, puis copie le résultat avec memcpy</td></tr>
+<tr><td><code>get_time_ns_FPGA(n)</code></td><td>Lit le compteur de cycles mémorisé à la fin et le convertit en ns. <b>Le résultat est un int, qui déborde au-delà d'environ 2,1 s.</b></td></tr>
+<tr><td><code>deinit_locod()</code></td><td>Libère les mappings mémoire et ferme /dev/mem</td></tr>
+</table>
+<div class="box">Il existe aussi une API GPIO optionnelle (démo simple-gpio).<br><b>Point faible :</b> la mémoire partagée est attribuée à la suite à chaque appel FPGA(), et elle n'est jamais libérée avant deinit. <b>FPGA() appelée dans une boucle consomme de la mémoire à chaque itération.</b></div>
+<h3>3.4 Bambu (PandA), la HLS</h3>
+<ul>
+<li>Politecnico di Milano, utilisé en <b>v0.9.8</b>, compilé à partir des sources dans le Docker (Ubuntu 18.04, gcc 4.8 à 8, clang 4 à 9).</li>
+<li>Il est lancé <b>une fois par fonction</b>, avec <code>--top-fname=fonction</code> et <code>-DLOCOD_FPGA</code>. C'est pourquoi le main, l'include et les printf doivent être entourés de <code>#ifndef LOCOD_FPGA</code>.</li>
+<li>Ses options : <code>--generate-interface=MINIMAL --channels-type=MEM_ACC_11 --memory-ctrl-type=D21</code>, bus de 32 bits, <code>-O0</code>. L'IP accède à la mémoire par un bus générique, <b>sans optimisation</b> (ni pipeline ni déroulage).</li>
+<li>Ce qu'il <b>accepte</b> : les boucles bornées, les tableaux fixes, les entiers. Les float sont acceptés (via FloPoCo), mais coûteux.</li>
+<li>Ce qu'il <b>refuse</b> : malloc, la récursion, la libc (printf, sqrt…), les pointeurs dans les structures, les tailles dynamiques.</li>
+</ul>
+<h3>3.5 <code>locod-fpga</code>, le design matériel</h3>
+<table>
+<tr><th>Bloc</th><th>Rôle</th></tr>
+<tr><td><code>axi_reg</code></td><td>Esclave AXI4-Lite : la banque de registres. Registre 0 : start/reset (2 bits par accélérateur). Puis, par accélérateur, l'adresse param et l'adresse result. Ensuite le registre d'état (bits end) et un compteur de durée par accélérateur.</td></tr>
+<tr><td><code>accelerator</code> (template)</td><td>Enveloppe : l'IP Bambu, plus start_stop_ctrl et master_memory_ctrl.</td></tr>
+<tr><td><code>start_stop_ctrl</code></td><td>Pilote l'IP Bambu (start, reset, détection de fin), compte les cycles, et propose un mode auto-restart.</td></tr>
+<tr><td><code>master_memory_ctrl</code></td><td>Convertit l'interface mémoire de Bambu en transactions AXI4-Lite maître : l'accélérateur lit et écrit <b>directement en DDR</b>.</td></tr>
+<tr><td><code>axi_interconnect</code>, <code>axil_adapter</code>…</td><td>Regroupent les N maîtres vers le port mémoire du processeur, et convertissent entre AXI4 et AXI-Lite.</td></tr>
+<tr><td><code>top_template.vhd</code></td><td>Top-level : NB_ACCELERATORS y est remplacé par la valeur de init_locod, et les instances y sont ajoutées par locod.sh.</td></tr>
+<tr><td><code>xilinx/</code> (tcl), <code>nanoxplore/</code> (py)</td><td>Création du projet (bloc processeur Zynq, horloges, adresses), puis synthèse, placement-routage et bitstream.</td></tr>
+<tr><td><code>tb/</code></td><td>Bancs de test unitaires (cocotb + GHDL/Verilator).</td></tr>
+</table>
+<div class="box key"><b>Conséquence :</b> les accélérateurs passent par de l'AXI-Lite en 32 bits, mot par mot, sans rafales. La bande passante est donc faible. Un accélérateur LoCod est rentable quand il fait <b>beaucoup de calcul pour peu de données</b>. L'article mesure environ 2 µs de calcul contre environ 100 µs de synchronisation et de copie.</div>
+<h3>3.6 Les dépôts Docker</h3>
+<ul>
+<li><code>LoCod-docker-PandA</code> : Bambu.</li>
+<li><code>LoCod-docker-sdk-carte</code> : la chaîne de compilation croisée. Il faut fournir soi-même le script SDK PetaLinux.</li>
+<li><code>LoCod-docker-nanoxplore</code> : NX Design Suite, avec une licence liée à un hostname et une adresse MAC.</li>
+<li><code>LoCod-docker-fpga-tb</code> : les bancs de test.</li>
+</ul>
+<p><code>install.sh --enable-carte</code> construit ces images et écrit <code>locod_env.sh</code>.</p>
+<h3>3.7 Les démos (LoCod/demo/)</h3>
+<ul>
+<li>Les bases : simple-int-add, simple-int-mul, simple-float-add, simple-float-mul, table-add, table-mul.</li>
+<li>Le parallélisme : multi-simple, multi-parallel.</li>
+<li>Le traitement d'image : picture-demo, picture-float, et <b>use-case-malvar</b> (le dématriçage de Malvar, cas d'usage du CNES).</li>
+<li>La mémoire interne du FPGA : binomial_coefficients_bram, use-case-malvar-bram, bram_to_ddr.</li>
+<li>Les GPIO : simple-gpio.</li>
+</ul>
+<p>Après l'exemple du README, c'est <code>use-case-malvar</code> qu'il faut étudier.</p>
+<h3>3.8 Les règles d'or à transmettre à ton équipe</h3>
+<ol>
+<li>La signature est void f(struct P *param, struct R *result), avec des structures <b>sans pointeurs</b> et des tableaux de <b>taille fixe</b>.</li>
+<li><code>#ifndef LOCOD_FPGA</code> entoure l'include, le main et tout le code propre au CPU.</li>
+<li>Le numéro d'accélérateur et l'argument de init_locod(n) sont des <b>nombres littéraux</b>, et chaque appel FPGA(...) tient sur une ligne.</li>
+<li>On travaille en <b>entiers ou en virgule fixe</b> côté FPGA. Les float sont possibles mais coûteux.</li>
+<li>On <b>mesure</b> avant de déplacer une fonction : si le calcul pèse moins que les transferts (environ 30 à 100 µs), elle reste sur le CPU.</li>
+<li>On valide toujours la version FPGA(...) contre la version CPU(...) sur les mêmes données.</li>
+<li>Les grosses structures se déclarent en static.</li>
+</ol>
+<h3>3.9 Pour le projet (Ballé + Aidge)</h3>
+<ul>
+<li>Les convolutions générées par Aidge (export C++) devront être <b>réécrites en C</b> au format LoCod (param/result, découpage en tuiles de taille fixe), et <b>quantifiées en INT8</b> pour Bambu.</li>
+<li>Le codeur entropique reste sur le CPU.</li>
+<li>La GDN (racine et division) coûte cher en HLS : il vaut mieux la garder sur le CPU, ou l'approcher par une table.</li>
+</ul>
+<h2>4. Procédure sur le nouveau PC Linux</h2>
+<h3>Étape A : outils de base et Docker</h3>
+<pre>sudo apt update
+sudo apt install -y git make gcc docker.io libncurses5 locales
+sudo locale-gen en_US.UTF-8
+sudo usermod -aG docker $USER      # puis se deconnecter / reconnecter
+docker run --rm hello-world        # verification</pre>
+<p>Le script <code>locod_sandbox/setup_wsl.sh</code> fait tout cela, et il fonctionne aussi sous Linux natif.</p>
+<h3>Étape B : l'image Bambu (1 à 3 heures)</h3>
+<pre>cd aidge_project/LoCod
+docker build -t locod-panda submodules/docker/LoCod-docker-PandA/panda
+docker run --rm locod-panda bambu --version</pre>
+<h3>Étape C : premier test réel de LoCod, l'étape HLS seule (sans Vivado)</h3>
+<pre>cd aidge_project/locod_sandbox
+./hls_only.sh            # produit build/hls/conv3x3_s2.v et build/hls/quantize.v</pre>
+<h3>Étape D : Vivado 2022.2</h3>
+<ul>
+<li>Télécharger l'installeur sur amd.com (compte AMD gratuit), et prévoir environ 100 Go.</li>
+<li>Installer dans /tools/Xilinx/, avec au moins le support des Zynq UltraScale+.</li>
+<li>Pour l'Ultra96, la version gratuite (Standard) suffit. Pour l'Enclustra XU7, il faut une licence.</li>
+</ul>
+<pre>source /tools/Xilinx/Vivado/2022.2/settings64.sh
+vivado -version</pre>
+<h3>Étape E : le SDK de la carte et l'installation officielle de LoCod</h3>
+<pre>cd aidge_project/LoCod
+./install.sh --enable-ultra96      # demande le chemin de settings64.sh et du script sdk-ultra96.sh
+./locod.sh --check -t ultra96</pre>
+<h3>Étape F : la chaîne complète, puis l'exécution sur la carte</h3>
+<pre>cd aidge_project/locod_sandbox
+./run_board.sh ultra96 example/main.c
+# Sorties : LoCod/locod-output/ (fpga.bit, fpga.bin, locod-cpu)
+# Copier sur la carte, puis, en root :
+fpgautil -b fpga.bin
+./locod-cpu</pre>
+<div class="box">Si Vivado affiche une erreur de locale (locale::facet::_S_create_c_locale) : sudo apt install locales, puis sudo localectl set-locale LANG=en_US.UTF-8.</div>
+<h2>5. Références</h2>
+<ul>
+<li>LoCod : https://github.com/viveris/LoCod (voir doc/locod_operation.md et doc/add_new_target.md)</li>
+<li>Design FPGA : https://github.com/viveris/locod-fpga (voir doc/architecture.md)</li>
+<li>Bambu HLS : https://github.com/ferrandi/PandA-bambu</li>
+<li>Article LoCod : Coggiola et al., 4S 2024, Proc. SPIE 13546 (docs/1354612.pdf)</li>
+<li>Article Aidge : Moineau et al., ERTS 2026 (docs/ERTS2026_paper_42.pdf)</li>
+</ul>
+</body></html>

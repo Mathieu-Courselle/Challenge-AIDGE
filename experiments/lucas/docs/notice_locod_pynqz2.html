@@ -1,0 +1,194 @@
+﻿<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>Notice LoCod PYNQ-Z2</title>
+<style>
+@page{size:A4;margin:14mm 14mm 16mm}
+body{font-family:"Segoe UI",Calibri,Arial,sans-serif;font-size:10.4pt;line-height:1.45;color:#1d1d1f;background:#fff;margin:0}
+h1{font-size:22pt;color:#123c69;margin:0 0 2px}
+h2{font-size:14pt;color:#123c69;border-bottom:2px solid #123c69;padding-bottom:2px;margin:20px 0 8px;page-break-after:avoid}
+h3{font-size:11.5pt;color:#2a5d8f;margin:12px 0 4px;page-break-after:avoid}
+p{margin:5px 0}
+.sub{color:#555;margin-bottom:10px}
+.num{display:inline-block;background:#123c69;color:#fff;border-radius:50%;width:22px;height:22px;text-align:center;line-height:22px;font-size:11pt;margin-right:6px}
+pre{background:#f3f4f6;border:1px solid #d8dbe0;border-radius:4px;padding:6px 9px;font-family:Consolas,monospace;font-size:8.8pt;white-space:pre-wrap;margin:5px 0}
+code{font-family:Consolas,monospace;font-size:9.2pt;background:#f3f4f6;padding:0 3px;border-radius:2px}
+table{border-collapse:collapse;width:100%;margin:6px 0;font-size:9.4pt;page-break-inside:avoid}
+th,td{border:1px solid #c8ccd2;padding:3px 6px;vertical-align:top;text-align:left}
+th{background:#e3e9f0}
+.box{border-left:4px solid #2a7fbf;background:#eef5fb;padding:6px 11px;margin:8px 0;page-break-inside:avoid}
+.ok{border-left-color:#2e9a5b;background:#edf8f1}
+.warn{border-left-color:#d08b16;background:#fdf5e6}
+.key{border-left-color:#b03a48;background:#fbeef0}
+.flow{font-family:Consolas,monospace;font-size:8.6pt;background:#fff;border:1px dashed #9aa;padding:6px 9px;white-space:pre;page-break-inside:avoid}
+.brk{page-break-before:always}
+.small{font-size:9pt;color:#555}
+</style></head><body>
+
+<h1>Notice LoCod : du code C à la carte PYNQ-Z2</h1>
+<div class="sub">Challenge AIDGE — aidge_project — version du 23/10/2026 (Vivado 2026.1, SDK PetaLinux 2024.1)</div>
+
+<div class="box ok"><b>But :</b> à partir d'un fichier C « compatible LoCod », obtenir les 3 fichiers à mettre sur la carte :
+<code>fpga.bin</code> (le circuit FPGA), <code>fpga.bit</code> (le même au format Vivado) et <code>locod-cpu</code> (le programme ARM).
+Tout se fait dans <b>Ubuntu 22.04</b> (WSL2) ; les fichiers sources restent sur la clé <code>D:</code>.</div>
+
+<h2>Vue d'ensemble</h2>
+<div class="flow">  1. Écrire le .c (Windows, sur la clé D:)
+  2. Synchroniser clé → Ubuntu ............ install_locod_wsl.sh   (secondes)
+  3. Simuler sur le PC .................... run_sim.sh             (secondes)   conseillé
+  4. Vérifier la conversion en circuit .... hls_only.sh            (≈ 1 min)    conseillé
+  5. Générer les fichiers de la carte ..... run_board.sh pynqz2    (≈ 5 min et +)
+  6. Contrôler le résultat ................ grep ERROR / WNS
+  7. Copier sur la clé .................... cp locod-output → D:
+  8. Lancer sur la carte .................. fpgautil + ./locod-cpu</div>
+<p>Les étapes 3 et 4 trouvent la plupart des erreurs <b>en quelques secondes</b>, au lieu d'attendre que Vivado échoue au bout de 5 minutes.</p>
+
+<h2>Avant de commencer : ouvrir Ubuntu et vérifier l'installation</h2>
+<p>Menu Démarrer → tape <b>Ubuntu</b> → <b>Ubuntu 22.04</b> (ou <code>wsl</code> dans PowerShell). Coller : <b>clic droit</b>. Arrêter une commande : <b>Ctrl+C</b>.</p>
+<pre>cd ~/aidge_project/LoCod && bash ./locod.sh --check -t pynqz2</pre>
+<p>Il faut voir les 3 lignes <code>- Panda docker found</code>, <code>- Pynq-Z2 SDK docker found</code>, <code>- Vivado found</code>.
+La clé <code>D:</code> doit être branchée (elle apparaît dans Ubuntu sous <code>/mnt/d</code>).</p>
+
+<h2><span class="num">1</span>Écrire le code C</h2>
+<p>Place ton fichier dans <code>D:\aidge_project\locod_sandbox\mon_code\</code> (ex. <code>mon_projet.c</code>). Modèle minimal :</p>
+<pre>#ifndef LOCOD_FPGA                 /* Bambu ne voit pas ce bloc */
+#include "locod.h"
+#include &lt;stdio.h&gt;
+#endif
+
+#define N 64
+struct param_add  { int a[N]; int b[N]; };      /* entrées  (taille fixe, pas de pointeur) */
+struct result_add { int c[N]; };                 /* sorties */
+
+void vec_add(struct param_add *param, struct result_add *result) {   /* fonction accélérée */
+    int i;
+    for (i = 0; i &lt; N; i++) result-&gt;c[i] = param-&gt;a[i] + param-&gt;b[i];
+}
+
+#ifndef LOCOD_FPGA                 /* le main n'existe que côté processeur */
+int main(void) {
+    static struct param_add p;  static struct result_add r, r_cpu;   /* "static" pour les grosses structures */
+    int t;
+    /* ... remplir p ... */
+    if (init_locod(1) != 0) return 1;      /* nombre d'accélérateurs : écrit en dur */
+    FPGA(vec_add, &amp;p, &amp;r, 0);              /* lance sur l'accélérateur n°0 (non bloquant) */
+    wait_accelerator(&amp;r, 0);               /* attend et récupère le résultat */
+    t = get_time_ns_FPGA(0);               /* durée mesurée par le FPGA, rangée dans une variable */
+    printf("FPGA : %d ns\n", t);
+    CPU(vec_add, &amp;p, &amp;r_cpu);              /* même fonction sur le processeur, pour comparer */
+    /* ... comparer r et r_cpu ... */
+    deinit_locod();
+    return 0;
+}
+#endif</pre>
+
+<h3>Les règles à respecter (et pourquoi)</h3>
+<table>
+<tr><th style="width:47%">Règle</th><th>Pourquoi</th></tr>
+<tr><td>Fonction accélérée : <code>void f(struct P *param, struct R *result)</code></td><td>LoCod copie <code>param</code> en mémoire, lance le circuit, puis relit <code>result</code></td></tr>
+<tr><td>Structures : tableaux de <b>taille fixe</b>, <b>aucun pointeur</b></td><td>un circuit a une taille fixe ; une adresse du CPU n'a pas de sens pour le FPGA</td></tr>
+<tr><td>Dans une fonction accélérée : pas de <code>malloc</code>, <code>printf</code>, <code>sqrt</code>, libc, récursion</td><td>Bambu ne sait pas les transformer en circuit</td></tr>
+<tr><td>Entiers / virgule fixe plutôt que <code>float</code></td><td>un <code>float</code> coûte très cher en circuit</td></tr>
+<tr><td><code>#ifndef LOCOD_FPGA</code> autour de l'<code>#include</code>, du <code>main</code> et des <code>printf</code></td><td>Bambu compile avec <code>-DLOCOD_FPGA</code> et ne doit voir que les fonctions</td></tr>
+<tr><td><code>init_locod(2)</code> et <code>FPGA(..., 0)</code> : <b>nombres écrits en dur</b> (pas de <code>#define</code>/variable), <b>un appel <code>FPGA</code> par ligne</b></td><td><code>locod.sh</code> lit ces nombres comme du texte</td></tr>
+<tr><td>Numéros d'accélérateurs : de <code>0</code> à <code>N-1</code> avec <code>init_locod(N)</code></td><td>un circuit est créé par numéro</td></tr>
+</table>
+<div class="box key"><b>Piège n°1 :</b> <code>locod.sh</code> cherche le texte <code>FPGA(</code> (jusqu'à la virgule) et <code>init_locod(</code> (jusqu'à la parenthèse) <b>partout, y compris dans les commentaires</b>.
+N'écris jamais <code>init_locod(N)</code> dans un commentaire, ni <code>printf("...", get_time_ns_FPGA(0), ...)</code> : range d'abord le temps dans une variable.</div>
+<p class="small">Exemples complets : <code>locod_sandbox/example/premier_exemple.c</code>, <code>locod_sandbox/mon_code/exemple_pipeline.c</code>, et <code>LoCod/demo/</code> (dont <code>use-case-malvar</code>, cas d'usage CNES).</p>
+
+<h2><span class="num">2</span>Synchroniser la clé vers Ubuntu</h2>
+<pre>bash /mnt/d/aidge_project/locod_sandbox/install_locod_wsl.sh
+cd ~/aidge_project/locod_sandbox</pre>
+<p>Recopie tout <code>locod_sandbox</code> de la clé vers <code>~/aidge_project/locod_sandbox</code>. <b>À relancer après chaque modification sur la clé.</b>
+(Variante : éditer directement la copie Ubuntu depuis l'Explorateur : <code>\\wsl$\Ubuntu-22.04\home\lucas\aidge_project\locod_sandbox</code>.)</p>
+
+<h2><span class="num">3</span>Simuler sur le PC</h2>
+<pre>./run_sim.sh mon_code/mon_projet.c</pre>
+<p>Compile avec <code>gcc</code> et une <b>fausse</b> bibliothèque LoCod (mémoire partagée et accélérateurs imités).
+Attendu : tes résultats et <code>Verification FPGA == CPU : OK</code> (si ton <code>main</code> fait la comparaison).
+Ne prouve <b>pas</b> que Bambu acceptera le code, et les temps affichés ne sont pas ceux du FPGA.</p>
+
+<h2><span class="num">4</span>Vérifier la conversion en circuit (Bambu)</h2>
+<pre>./hls_only.sh mon_code/mon_projet.c
+grep -h -E "Total number of flip-flops|Estimated number of DSPs" build/hls/*.log</pre>
+<p>Chaque fonction passée à <code>FPGA(</code> devient un fichier Verilog dans <code>build/hls/</code>. En cas de refus, l'erreur est dans <code>build/hls/&lt;fonction&gt;.log</code>.
+Les deux dernières lignes donnent la taille du circuit (bascules, multiplieurs câblés « DSP » ; la PYNQ-Z2 en a 220).</p>
+
+<h2><span class="num">5</span>Générer les fichiers de la carte</h2>
+<pre>./run_board.sh pynqz2 mon_code/mon_projet.c 2&gt;&amp;1 | tee ~/dernier_build.log</pre>
+<p><code>| tee ~/dernier_build.log</code> affiche tout <b>et</b> l'enregistre. Durée : ≈ 5 min pour un petit exemple, plus pour de gros calculs. Ce que fait <code>locod.sh</code> :</p>
+<table>
+<tr><th>#</th><th>Étape</th><th>Outil</th><th>Produit</th></tr>
+<tr><td>1</td><td>compile le <code>main</code> pour le processeur ARM</td><td>SDK PetaLinux (Docker <code>sdk_pynqz2</code>)</td><td><code>locod-cpu</code></td></tr>
+<tr><td>2</td><td>convertit chaque fonction <code>FPGA</code> en circuit</td><td>Bambu (Docker <code>locod-panda</code>)</td><td>un <code>.v</code> par fonction</td></tr>
+<tr><td>3</td><td>crée l'enveloppe de chaque accélérateur et le « top »</td><td>modèles VHDL</td><td><code>accelerator_N.vhd</code>, <code>locod_top.vhd</code></td></tr>
+<tr><td>4</td><td>relie tout au processeur, synthèse, placement-routage, bitstream</td><td>Vivado 2026.1 + support PYNQ-Z2</td><td><code>fpga.bit</code>, <code>fpga.bin</code></td></tr>
+</table>
+
+<h2><span class="num">6</span>Contrôler le résultat</h2>
+<table>
+<tr><th style="width:30%">Vérifier</th><th>Commande</th><th style="width:32%">Bon si…</th></tr>
+<tr><td>la génération a abouti</td><td>fin de l'affichage</td><td><code>Sorties : .../locod-output/ (fpga.bit, fpga.bin, locod-cpu)</code></td></tr>
+<tr><td>aucune erreur</td><td><code>grep -n ERROR ~/dernier_build.log | grep -v overwriting</code></td><td>rien ne s'affiche</td></tr>
+<tr><td>le circuit tient les 100 MHz</td><td>vérifié automatiquement par <code>run_board.sh</code></td><td><code>Timing OK (WNS = … ns)</code>, valeur <b>positive</b></td></tr>
+<tr><td><code>fpga.bin</code> lisible par le pilote de la carte</td><td>vérifié automatiquement par <code>run_board.sh</code></td><td><code>fpga.bin : ordre des octets OK pour la carte (synchro 66 55 99 AA)</code></td></tr>
+<tr><td>ressources et timing détaillés</td><td><code>locod-output/rapport_utilisation.txt</code>, <code>rapport_timing.txt</code></td><td>aucune ressource au-delà de 100 %</td></tr>
+</table>
+<p class="small">Normal et sans gravité : les « CRITICAL WARNING ... overwriting previous definition of module » (Bambu répète les mêmes petits blocs dans chaque accélérateur).
+Si <code>WNS</code> est négatif : simplifier ou découper la fonction.</p>
+
+<h2><span class="num">7</span>Copier les fichiers sur la clé</h2>
+<pre>mkdir -p /mnt/d/aidge_project/locod_sandbox/build/mon_projet
+cp ~/aidge_project/LoCod/locod-output/* ~/dernier_build.log /mnt/d/aidge_project/locod_sandbox/build/mon_projet/</pre>
+<div class="box warn"><code>locod-output</code> est <b>écrasé à chaque génération</b> : copie les fichiers avant d'en lancer une autre.</div>
+
+<h2><span class="num">8</span>Lancer sur la carte</h2>
+<p>Carte démarrée sur sa carte SD (cavalier JP1 sur SD). Connexion : câble Ethernet, PC en IP fixe <code>192.168.0.x</code> (x ≠ 10), masque <code>255.255.255.0</code>,
+puis <code>ssh root@192.168.0.10</code> (pas de mot de passe) ; ou console série 115200 bauds. Copie <code>fpga.bin</code> et <code>locod-cpu</code> (clé USB : <code>/run/media/...</code>, ou SFTP), puis, en <b>root</b> :</p>
+<pre>fpgautil -b fpga.bin      # charge le circuit dans le FPGA
+chmod +x locod-cpu        # rétablit le droit d'exécution (perdu sur une clé FAT32)
+./locod-cpu               # lance le programme</pre>
+<div class="box key"><b>Ordre des octets de <code>fpga.bin</code> :</b> un bitstream Xilinx série 7 commence par le mot de synchronisation
+<code>AA 99 55 66</code>, mais le pilote Linux de la carte attend chaque groupe de 4 octets à l'envers : <code>66 55 99 AA</code> (constaté sur la carte le 23/10/2026).
+Depuis cette date, la génération produit directement le bon format (<code>write_cfgmem -interface SMAPx32 -disablebitswap</code>) et <code>run_board.sh</code> le vérifie.
+Pour corriger un <b>ancien</b> <code>fpga.bin</code> : <code>objcopy -I binary -O binary --reverse-bytes=4 fpga.bin fpga_carte.bin</code></div>
+<div class="box warn">Le support PYNQ-Z2 (schéma Vivado) a été écrit pour ce projet car la version officielle de Viveris n'est pas publique.
+Il est vérifié sur PC (adresses <code>0x43C00000</code> / DDR, 100 MHz, timing) : si le résultat est faux ou si la carte bloque, noter le message exact.</div>
+
+<h2>Dépannage</h2>
+<table>
+<tr><th style="width:34%">Symptôme</th><th>Cause probable</th><th style="width:32%">Que faire</th></tr>
+<tr><td><code>sed: unterminated 's' command</code>, pas de <code>fpga.bit</code></td><td><code>init_locod(</code> ou <code>FPGA(</code> écrit ailleurs (commentaire, <code>printf</code>)</td><td>voir « Piège n°1 » ; tester avec la commande ci-dessous</td></tr>
+<tr><td><code>ERREUR : locod-output/fpga.bit n'a pas ete genere</code></td><td>Vivado a échoué</td><td><code>grep -n ERROR ~/dernier_build.log</code></td></tr>
+<tr><td>Erreur dans <code>build/hls/f.log</code></td><td>pointeur, <code>malloc</code>, libc, taille variable dans <code>f</code></td><td>réécrire <code>f</code> selon les règles</td></tr>
+<tr><td><code>a valid license was not found</code></td><td>licence absente ou expirée, ou identifiant réseau changé</td><td>vérifier <code>~/.Xilinx/Xilinx.lic</code> et l'identifiant (ci-dessous)</td></tr>
+<tr><td><code>Bad substitution</code> / <code>Syntax error: "("</code></td><td><code>locod.sh</code> lancé avec <code>sh</code></td><td>toujours <code>bash ./locod.sh</code> (les scripts du bac à sable le font déjà)</td></tr>
+<tr><td><code>Vivado not found</code> / <code>docker not found</code></td><td>environnement non chargé ou Docker arrêté</td><td><code>sudo service docker start</code>, relancer Ubuntu</td></tr>
+<tr><td>Rien dans <code>/mnt/d</code></td><td>clé débranchée au démarrage</td><td>rebrancher, puis <code>sudo mount -a</code></td></tr>
+<tr><td><code>ERREUR : timing non respecte (WNS = -x ns)</code></td><td>un calcul ou un fil trop long pour 100 MHz</td><td>relancer avec <code>BAMBU_OPTIM="-O3 --clock-period=7" ./run_board.sh …</code> ; sinon simplifier la fonction</td></tr>
+<tr><td><code>fpgautil</code> échoue, le FPGA ne se programme pas</td><td><code>fpga.bin</code> dans le mauvais ordre d'octets (synchro <code>AA 99 55 66</code>)</td><td><code>xxd fpga.bin | head -3</code> ; corriger avec <code>objcopy … --reverse-bytes=4</code> (étape 8)</td></tr>
+</table>
+<p>Tester ce que <code>locod.sh</code> va lire dans ton fichier (doit afficher les noms de tes fonctions, puis le nombre d'accélérateurs) :</p>
+<pre>grep -oP '(?&lt;=FPGA\().*?(?=,)' mon_code/mon_projet.c
+grep -oP '(?&lt;=init_locod\().*?(?=\))' mon_code/mon_projet.c</pre>
+<p>Vérifier la licence Vivado (doit afficher <code>"020000a1d6e0"</code>) :</p>
+<pre>/tools/Xilinx/2026.1/Vivado/bin/unwrapped/lnx64.o/lmutil lmhostid</pre>
+
+<h2>Mémo : les commandes du quotidien</h2>
+<pre>bash /mnt/d/aidge_project/locod_sandbox/install_locod_wsl.sh      # 2. synchroniser
+cd ~/aidge_project/locod_sandbox
+./run_sim.sh   mon_code/mon_projet.c                               # 3. simuler
+./hls_only.sh  mon_code/mon_projet.c                               # 4. Bambu seul
+./run_board.sh pynqz2 mon_code/mon_projet.c 2&gt;&amp;1 | tee ~/dernier_build.log   # 5. générer
+grep -n ERROR ~/dernier_build.log | grep -v overwriting            # 6. contrôler
+grep WNS ~/dernier_build.log | tail -1
+cp ~/aidge_project/LoCod/locod-output/* /mnt/d/aidge_project/locod_sandbox/build/   # 7. copier</pre>
+
+<h2>Bon à savoir</h2>
+<table>
+<tr><td style="width:32%">Licence Vivado (gratuite, « Basic »)</td><td>expire le <b>15/10/2027</b> ; à régénérer sur le site AMD Product Licensing, Host ID = adresse MAC de WSL (<code>ip link</code>), puis copier <code>Xilinx.lic</code> dans <code>~/.Xilinx/</code></td></tr>
+<tr><td>Identifiant réseau fixe</td><td>interface virtuelle <code>xp0</code> (MAC <code>02:00:00:a1:d6:e0</code>) recréée à chaque démarrage par le service <code>vivado-license-mac</code> ; ne pas la supprimer</td></tr>
+<tr><td>Espace disque</td><td>Ubuntu vit dans un fichier <code>ext4.vhdx</code> sur <code>C:</code> (≈ 80 Go avec Vivado)</td></tr>
+<tr><td>Documentation détaillée</td><td><code>locod_sandbox/INSTALLATION_WSL.md</code>, <code>NOTES_PROJET.md</code></td></tr>
+<tr><td>À demander à Viveris</td><td>le dossier officiel <code>locod-fpga/xilinx/pynqz2</code> (ou un bitstream de référence) pour remplacer le support écrit pour ce projet</td></tr>
+</table>
+</body></html>

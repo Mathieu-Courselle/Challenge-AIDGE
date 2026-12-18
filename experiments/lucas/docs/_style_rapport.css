@@ -1,0 +1,51 @@
+/* Feuille de style commune des rapports du challenge AIDGE (impression A4) */
+body{font-family:"Segoe UI",Calibri,Arial,sans-serif;font-size:10.3pt;line-height:1.5;color:#1d1d1f;background:#fff;text-align:justify;hyphens:auto;margin:0}
+h1{font-size:23pt;color:#123c69;margin:0 0 4px;text-align:left}
+h2{font-size:15.5pt;color:#123c69;border-bottom:2px solid #123c69;padding-bottom:3px;margin-top:26px;page-break-after:avoid;break-after:avoid;text-align:left}
+h2.chap{page-break-before:always;break-before:page;font-size:18pt;margin-top:0}
+h3{font-size:12.3pt;color:#2a5d8f;margin-top:16px;page-break-after:avoid;break-after:avoid;text-align:left}
+h4{font-size:10.8pt;color:#123c69;margin:12px 0 4px;page-break-after:avoid;break-after:avoid;text-align:left}
+p{margin:6px 0}
+.box{border-left:4px solid #2a7fbf;background:#eef5fb;padding:7px 12px;margin:10px 0;page-break-inside:avoid;break-inside:avoid}
+.int{border-left-color:#2e9a5b;background:#edf8f1}
+.warn{border-left-color:#d08b16;background:#fdf5e6}
+.key{border-left-color:#b03a48;background:#fbeef0}
+.f{font-family:"Cambria Math",Cambria,"Times New Roman",serif;font-size:12.5pt;text-align:center;margin:9px 0}
+pre{background:#f3f4f6;border:1px solid #dde;padding:7px 10px;border-radius:4px;white-space:pre-wrap;font-family:Consolas,monospace;font-size:8.6pt;page-break-inside:avoid;break-inside:avoid;text-align:left;line-height:1.35}
+code{font-family:Consolas,monospace;font-size:9pt;background:#f3f4f6;padding:0 3px;white-space:nowrap}
+code.w{white-space:normal}
+table{border-collapse:collapse;width:100%;margin:9px 0;font-size:9.4pt}
+th,td{border:1px solid #c8ccd2;padding:3px 6px;vertical-align:top;text-align:left}
+th{background:#e3e9f0}
+tr{page-break-inside:avoid;break-inside:avoid}
+.num td,.num th{text-align:right}
+.num td:first-child,.num th:first-child{text-align:left}
+td.ok{color:#1d7a46;font-weight:600}
+td.ko{color:#b03a48;font-weight:600}
+.kv td:first-child{width:32%;font-weight:600}
+.small{font-size:8.8pt;color:#555}
+figure{margin:12px 0;page-break-inside:avoid;break-inside:avoid;text-align:center}
+figcaption{font-size:8.8pt;color:#555;margin-top:4px;text-align:center}
+svg{display:block;margin:6px auto}
+ul,ol{margin:5px 0;padding-left:22px}
+li{margin:2px 0}
+/* page de garde */
+.cover{height:245mm;display:flex;flex-direction:column;justify-content:space-between;page-break-after:always;break-after:page}
+.cover .band{background:#123c69;color:#fff;padding:18mm 14mm 14mm}
+.cover .band .kicker{font-size:11pt;letter-spacing:.12em;text-transform:uppercase;opacity:.85}
+.cover .band h1{color:#fff;font-size:27pt;line-height:1.15;margin:8px 0 10px}
+.cover .band .st{font-size:13pt;opacity:.92}
+.cover table{font-size:10pt}
+.cover td{border:none;border-bottom:1px solid #d6dbe1;padding:6px 4px}
+.cover td:first-child{color:#555;width:36%}
+/* sommaire */
+.toc{page-break-after:always;break-after:page}
+.toc ol{line-height:1.42;font-size:10.2pt}
+.toc ol ol{line-height:1.25;font-size:9pt;color:#333}
+.toc a{color:#123c69;text-decoration:none}
+.toc h2{margin-top:0}
+/* frise chronologique */
+.etape{border-left:3px solid #2a5d8f;padding:2px 0 2px 12px;margin:10px 0 10px 4px;page-break-inside:avoid;break-inside:avoid}
+.etape .t{font-weight:700;color:#123c69}
+.badge{display:inline-block;font-size:8pt;font-weight:700;color:#fff;background:#2a5d8f;border-radius:3px;padding:0 5px;margin-right:4px}
+.badge.v{background:#2e9a5b}.badge.r{background:#b03a48}.badge.o{background:#d08b16}
